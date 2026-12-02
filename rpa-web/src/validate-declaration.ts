@@ -103,8 +103,35 @@ export function validateDeclaration(decl: Decl): ValidationResult {
   //   เพราะถอดมาจากหน้ารายงานจริงของกรมฯ (ExDec/ExCheckDiff) ครอบคลุมทั้ง
   //   ราคา · ค่าประกัน · น้ำหนักสุทธิ · น้ำหนักรวมหีบห่อ · จำนวนหีบห่อ (ไม่ใช่แค่ราคา)
 
+  // ── ช่องที่ยังเป็น "ข้อความคำสั่งดิบ" ไม่ถูกแทนที่ด้วยค่าจริง ──
+  //   เจอจริง 1 ธ.ค. 2569 KPI 09(B)/2026 (DCTK000036833 ยื่นแล้ว): Master ตั้งโหมดช่อง
+  //   เลขหมายหีบห่อผิดเป็น "ใช้ค่า Master" ทั้งที่ค่าที่เก็บไว้เป็นคำสั่งให้ AI ("เขียนตามรูปแบบนี้ ... [เลขที่ใบกำกับ]")
+  //   → ข้อความคำสั่งเลยไหลตรงเข้าใบขนจริงโดยไม่ผ่าน AI เลย
+  //   กันซ้ำ: ไม่ว่าจะเกิดจาก Master ตั้งโหมดผิดแบบไหน ถ้าค่าสุดท้ายที่จะส่งเข้า RPA
+  //   ยังมีร่องรอยของ "ช่องว่างให้แทนที่" (วงเล็บเหลี่ยม/ข้อความนำ) อยู่ = ยังไม่ใช่ค่าจริงแน่นอน หยุดก่อนรัน
+  for (const [key, value] of Object.entries(decl)) {
+    if (key === "_items" || typeof value !== "string") continue;
+    if (looksLikeUnresolvedInstruction(value)) {
+      add("error", key, `ช่อง '${key}' ยังเป็นข้อความคำสั่งดิบ ไม่ใช่ค่าจริง (ตั้งโหมด Master ผิดหรือ AI ยังไม่ประมวลผล) — ตรวจ field_modes ของช่องนี้ใน Master ก่อนรัน: "${value.slice(0, 60)}..."`);
+    }
+  }
+  items.forEach((it, idx) => {
+    const line = Number(it.line_no ?? idx + 1);
+    for (const [key, value] of Object.entries(it)) {
+      if (key === "extra_fields" || typeof value !== "string") continue;
+      if (looksLikeUnresolvedInstruction(value)) {
+        add("error", key, `รายการที่ ${line}: ช่อง '${key}' ยังเป็นข้อความคำสั่งดิบ ไม่ใช่ค่าจริง — ตรวจ field_modes ของช่องนี้ใน Master ก่อนรัน`, line);
+      }
+    }
+  });
+
   const ok = !issues.some((i) => i.level === "error");
   return { ok, issues };
+}
+
+/** ข้อความหน้าตาเป็น "คำสั่งให้ AI ทำตามแล้วยังไม่ถูกแทนที่" (วงเล็บเหลี่ยมเว้นค่า/คำนำบอกให้เขียนตามรูปแบบ) */
+function looksLikeUnresolvedInstruction(s: string): boolean {
+  return /\[(เลขที่|วันที่|ชื่อ|รหัส|ค่า)[^\]]*\]|เขียนตามรูปแบบนี้|แทนที่\s*\[\.\.\.\]\s*ด้วย/.test(s);
 }
 
 /**
