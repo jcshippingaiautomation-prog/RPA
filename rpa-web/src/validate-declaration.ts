@@ -109,25 +109,38 @@ export function validateDeclaration(decl: Decl): ValidationResult {
   //   → ข้อความคำสั่งเลยไหลตรงเข้าใบขนจริงโดยไม่ผ่าน AI เลย
   //   กันซ้ำ: ไม่ว่าจะเกิดจาก Master ตั้งโหมดผิดแบบไหน ถ้าค่าสุดท้ายที่จะส่งเข้า RPA
   //   ยังมีร่องรอยของ "ช่องว่างให้แทนที่" (วงเล็บเหลี่ยม/ข้อความนำ) อยู่ = ยังไม่ใช่ค่าจริงแน่นอน หยุดก่อนรัน
-  for (const [key, value] of Object.entries(decl)) {
-    if (key === "_items" || typeof value !== "string") continue;
-    if (looksLikeUnresolvedInstruction(value)) {
-      add("error", key, `ช่อง '${key}' ยังเป็นข้อความคำสั่งดิบ ไม่ใช่ค่าจริง (ตั้งโหมด Master ผิดหรือ AI ยังไม่ประมวลผล) — ตรวจ field_modes ของช่องนี้ใน Master ก่อนรัน: "${value.slice(0, 60)}..."`);
+  //   ⚠ สแกนเฉพาะ "ช่องข้อมูลที่จะกรอกลงใบขน" — ไม่สแกนช่องระบบ (status_message ฯลฯ)
+  //     เพราะข้อความเตือนตอนหยุดรันอัตโนมัติถูกเขียนลง status_message และยกข้อความคำสั่งมาด้วย
+  //     ถ้าสแกนด้วย ใบที่แก้ช่องถูกแล้วจะถูกบล็อกเพราะข้อความเตือนเก่าของตัวเองไปตลอด
+  //   ⚠ ต้องสแกน extra_fields ด้วย — ช่อง "AI ทำตามคำสั่ง" ระดับรายการ (เช่น เลขหมายหีบห่อ หน้า 3) เก็บอยู่ในนั้น
+  //     ข้ามคีย์ที่ขึ้นต้น "__" (ค่าสำรองจากเอกสาร ไม่ได้กรอกตรง ๆ)
+  const scan = (obj: Record<string, unknown>, report: (key: string, value: string) => void) => {
+    for (const [key, value] of Object.entries(obj)) {
+      if (SCAN_SKIP.has(key) || key.startsWith("__")) continue;
+      if (key === "extra_fields" && value && typeof value === "object") {
+        scan(value as Record<string, unknown>, report);
+        continue;
+      }
+      if (typeof value === "string" && looksLikeUnresolvedInstruction(value)) report(key, value);
     }
-  }
+  };
+  scan(decl, (key, value) =>
+    add("error", key, `ช่อง '${key}' ยังเป็นข้อความคำสั่งดิบ ไม่ใช่ค่าจริง (ตั้งโหมด Master ผิดหรือ AI ยังไม่ประมวลผล) — ตรวจโหมดของช่องนี้ใน Master ก่อนรัน: "${value.slice(0, 40)}…"`));
   items.forEach((it, idx) => {
     const line = Number(it.line_no ?? idx + 1);
-    for (const [key, value] of Object.entries(it)) {
-      if (key === "extra_fields" || typeof value !== "string") continue;
-      if (looksLikeUnresolvedInstruction(value)) {
-        add("error", key, `รายการที่ ${line}: ช่อง '${key}' ยังเป็นข้อความคำสั่งดิบ ไม่ใช่ค่าจริง — ตรวจ field_modes ของช่องนี้ใน Master ก่อนรัน`, line);
-      }
-    }
+    scan(it, (key) =>
+      add("error", key, `รายการที่ ${line}: ช่อง '${key}' ยังเป็นข้อความคำสั่งดิบ ไม่ใช่ค่าจริง — ตรวจโหมดของช่องนี้ใน Master ก่อนรัน`, line));
   });
 
   const ok = !issues.some((i) => i.level === "error");
   return { ok, issues };
 }
+
+/** ช่องระบบ/สถานะ — ไม่ใช่ข้อมูลที่กรอกลงใบขน ไม่ต้องสแกนหาข้อความคำสั่งดิบ */
+const SCAN_SKIP = new Set([
+  "_items", "id", "declaration_id", "status", "status_message", "source", "created_at", "updated_at",
+  "last_job_id", "declaration_no", "field_modes", "_error_message",
+]);
 
 /** ข้อความหน้าตาเป็น "คำสั่งให้ AI ทำตามแล้วยังไม่ถูกแทนที่" (วงเล็บเหลี่ยมเว้นค่า/คำนำบอกให้เขียนตามรูปแบบ) */
 function looksLikeUnresolvedInstruction(s: string): boolean {
