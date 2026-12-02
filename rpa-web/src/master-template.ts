@@ -45,11 +45,12 @@ export interface ApplyResult {
  * @param tpl     Master ที่เลือก
  * @param base    record ตั้งต้น ({} = สร้างใบใหม่จาก Master ล้วน ๆ)
  * @param opts.includeItems  คัดลอกรายการสินค้าจาก Master เมื่อ base ยังไม่มีรายการ
+ * @param opts.noFillKeys    ช่องโหมด 'ai' ที่ห้ามเอาค่าจาก Master มาเติมแม้ช่องว่าง (ดู SHIPMENT_KEYS)
  */
 export function applyTemplate(
   tpl: DeclarationTemplate,
   base: Record<string, unknown> = {},
-  opts: { includeItems?: boolean } = {},
+  opts: { includeItems?: boolean; noFillKeys?: ReadonlySet<string> } = {},
 ): ApplyResult {
   const record: Record<string, unknown> = { ...base };
   const fieldModes: { [key: string]: FieldMode } = {};
@@ -93,7 +94,7 @@ export function applyTemplate(
     if (mode === "master") {
       if (!isEmpty(record[key]) && String(record[key]) !== String(tplVal)) overridden.push(key);
       record[key] = tplVal;
-    } else if (isEmpty(record[key])) {           // mode 'ai' → เติมเฉพาะช่องว่าง
+    } else if (isEmpty(record[key]) && !opts.noFillKeys?.has(key)) {   // mode 'ai' → เติมเฉพาะช่องว่าง
       record[key] = tplVal;
       filled.push(key);
     }
@@ -107,6 +108,26 @@ export function applyTemplate(
 
   return { record, fieldModes, overridden, filled, rules };
 }
+
+/**
+ * ช่องหัวใบที่เป็น "ค่าเฉพาะของเที่ยวขนส่งนั้น" — เปลี่ยนทุกใบ
+ *   Master ส่วนใหญ่ดึงมาจากใบขนเก่า ค่าพวกนี้จึงค้างเป็นของใบต้นแบบ (เรือ ท่า วันที่ ยอด น้ำหนัก)
+ *   ถ้าโหมด 'ai' แล้ว AI อ่านไม่เจอ เดิมเอาค่าเก่ามาเติมเงียบ ๆ → ใบขนได้เรือ/ท่า/วันที่ของเที่ยวอื่น
+ *   เจอจริง 2 ธ.ค. 2569: Master ANF ก๊อปจากใบ AIP 03(A) ยังมีท่า 2829 (แหลมฉบัง) เรือ BRIGHT SAKURA
+ *   ทั้งที่ใบ ANF ส่งจากกรุงเทพ — มี Master ลักษณะนี้ 6 ตัว (ANF, CFK, KPI, LOK×2, TVOP)
+ *   → ตอนสร้างใบจากเอกสาร ช่องพวกนี้ห้ามเติมจาก Master: ว่าง = ว่าง ให้ตัวตรวจ/ผู้ใช้เห็น
+ *   (ปุ่ม "สร้างใบจาก Master" ยังเติมให้ตามเดิม เพราะผู้ใช้เห็นและแก้ทุกช่องในฟอร์มเอง)
+ *   ช่องที่ล็อก "ใช้ค่า Master" ไม่กระทบ — เช่น COCOS/THAIXING ล็อกเรือเป็น "xxx" ไว้
+ *   ⚠ "ท่า" (released_port/loaded_port) ไม่อยู่ในชุดนี้ — ท่าคงที่ตามเส้นทางของผู้ซื้อแต่ละราย
+ *     ใบที่ไม่แนบ Booking พึ่งท่าจาก Master อยู่จริง (SPS 07/2026 ยื่นด้วยท่า 2814/2801 จาก Master SPS)
+ *     ท่าผิดเกิดเฉพาะ Master ที่ก๊อปข้ามผู้ซื้อ → แก้ที่ข้อมูล Master ตัวนั้นแทน
+ */
+export const SHIPMENT_KEYS: ReadonlySet<string> = new Set([
+  "invoice_no", "invoice_date", "departure_date", "vessel_name", "voyage",
+  "mawb", "reference_no_common",
+  "amount_foreign", "freight_foreign", "insurance_foreign",
+  "total_package", "total_net_weight", "total_gross_weight", "total_quantity",
+]);
 
 /** ช่องที่สั่ง "ไม่กรอก" — worker เอาไปข้ามตอนกรอกฟอร์ม */
 export function offFields(modes: { [key: string]: FieldMode } | null | undefined): string[] {

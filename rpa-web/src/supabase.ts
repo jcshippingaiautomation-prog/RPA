@@ -7,7 +7,7 @@ import path from "node:path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { config } from "./config.js";
 import { splitRecord, rowToFields, loadRegistry } from "./field-registry.js";
-import { applyTemplate } from "./master-template.js";
+import { applyTemplate, SHIPMENT_KEYS } from "./master-template.js";
 import { normalizeToDctkCodes } from "./normalize-codes.js";
 import type { InlineFile } from "./getemail/gemini.js";
 
@@ -1944,7 +1944,8 @@ export async function applyMasterToRecord(
   }
 
   const cur = await rowToFields(record, "header");             // คอลัมน์ → key ของ registry
-  const applied = applyTemplate(tpl, cur, { includeItems: false });
+  // ใบจากเอกสาร: ค่าเฉพาะเที่ยวขนส่ง (เรือ วันที่ ยอด น้ำหนัก) ห้ามเติมจากค่าเก่าใน Master — ดู SHIPMENT_KEYS
+  const applied = applyTemplate(tpl, cur, { includeItems: false, noFillKeys: SHIPMENT_KEYS });
   const split = await splitRecord(applied.record, "header");   // กลับเป็นคอลัมน์ + extra
   const out: Record<string, unknown> & { _items?: Record<string, unknown>[] } = {
     ...record,

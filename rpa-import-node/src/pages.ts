@@ -1554,11 +1554,17 @@ async function fillOneGoodsItem(
   //     ภาษาอังกฤษ: "FROZEN ORGANIC COCONUT WATER⏎ORGANIC RAW COCONUT WATER … 250ML"
   //   จึงกรอกทับเฉพาะเมื่อ "ค่าที่เรามี ต่างจากที่ DCTK เติมไว้" เท่านั้น
   //   (ไม่แตะพร่ำเพรื่อ เพราะการกรอกทับโดยไม่จำเป็นเคยทำให้ Save ไม่ผ่าน)
-  for (const [sel, val, label] of [
-    [S.SEL_DESC_THAI, String(item.product_description_thai ?? "").trim(), "คำอธิบายภาษาไทย"],
-    [S.SEL_DESC_ENG, String(item.description_eng_field ?? "").trim(), "คำอธิบายภาษาอังกฤษ"],
+  //   ⚠ Master ตั้ง "ไม่กรอก" (off) = ใช้ค่าที่ DCTK เติมจากคลังสินค้า ห้ามพิมพ์ทับ
+  //     (เดิมลูปนี้ไม่เช็ค off → ตั้ง off แล้ว AI ก็ยังแปลไทยเองมาพิมพ์ทับอยู่ดี)
+  for (const [sel, val, label, keys] of [
+    [S.SEL_DESC_THAI, String(item.product_description_thai ?? "").trim(), "คำอธิบายภาษาไทย", ["product_description_thai"]],
+    [S.SEL_DESC_ENG, String(item.description_eng_field ?? "").trim(), "คำอธิบายภาษาอังกฤษ", ["product_description_eng", "description_eng_field"]],
   ] as const) {
     if (!val) continue;
+    if (keys.some((k) => offField(r, k))) {
+      log(`  ⏭ ${label}: Master ตั้ง "ไม่กรอก" — ใช้ค่าที่ DCTK เติมจากคลังสินค้า`);
+      continue;
+    }
     try {
       const now = await page.evaluate((sl: string) => {
         const el = document.querySelector(sl) as HTMLTextAreaElement | null;
