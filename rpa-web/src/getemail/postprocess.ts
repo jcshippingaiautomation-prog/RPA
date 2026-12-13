@@ -182,12 +182,35 @@ export function postProcess(rawText: string): DeclarationRecord {
     if (!item.customs_unit_code && r.customs_unit_code) item.customs_unit_code = r.customs_unit_code as string;
     const fwdItem = toNumber(it.forward);
     if (fwdItem > 0) item.extra_fields = { ...((item.extra_fields ?? {}) as Record<string, unknown>), forward_foreign: String(fwdItem) };
+    // ช่องต่อรายการที่บรีฟของลูกค้าบางรายสั่งให้ตอบ (ไม่อยู่ใน schema กลาง)
+    //   invoice_number = ใบกำกับที่รายการนี้สังกัด (ใบขนเดียวรวมหลายใบกำกับ — ZECK สูงสุด 3 ใบ)
+    //   shipping_mark  = เลขหมายหีบห่อของรายการนี้ (ใบหลายใบกำกับ ใบขนจริงเขียน "AS PER INVOICE NO. <ใบของรายการนั้น>")
+    //   boi_license_no = เลขบัตรส่งเสริม BOI ของรายการนี้ (ZECK: ลวดสลิงที่ชีตมีแถว BOI)
+    const itemExtra: Record<string, unknown> = {};
+    const invOfItem = toStr(it.invoice_number).trim();
+    if (invOfItem) itemExtra.__invoice_no = invOfItem;
+    const markOfItem = toStr(it.shipping_mark).trim();
+    if (markOfItem) itemExtra.shipping_mark = markOfItem;
+    const boi = toStr(it.boi_license_no).trim();
+    if (boi) { itemExtra.chk_use_boi = "1"; itemExtra.list_boi_license_no = boi; }
+    //   sheet_hs_code = พิกัดตามที่เอกสารเขียน (ก่อนเทียบคลัง) — ให้โค้ดเลือกพิกัดตามกฎของลูกค้า (preset __tariff_pick)
+    const docHs = toStr(it.sheet_hs_code).replace(/\D/g, "");
+    if (docHs.length >= 8) itemExtra.__doc_hs = docHs.slice(0, 8);
+    //   sheet_en_name = ชื่อสินค้าภาษาอังกฤษตามชีตราคา (ZECK: บรรทัด EN NAME) — preset __eng_desc_from=sheet ใช้แทน description_eng_field
+    //   (AI ยึดกฎกลาง "บรรทัดแรกใต้ Description" แล้วเอาชื่อจาก Packing List มาแทน แม้บรีฟสั่งไว้)
+    const enName = toStr(it.sheet_en_name).replace(/\s+/g, " ").trim();
+    if (enName) itemExtra.__doc_en_name = enName.toUpperCase();
+    //   จำนวนหีบห่อตามที่ AI อ่าน (ก่อนของแถมถูกตั้งเป็น 0 ด้านล่าง) — ใบรวมหลายใบกำกับใช้หายอดของแต่ละใบ
+    if (invOfItem) itemExtra.__doc_packages = digitsOnly(toStr(it.container_or_volume_qty));
+    if (Object.keys(itemExtra).length) item.extra_fields = { ...((item.extra_fields ?? {}) as Record<string, unknown>), ...itemExtra };
     if (item.is_foc) item.container_or_volume_qty = "0";
     if (item.net_weight_ton <= 0 && item.net_weight_kg > 0) {
       item.net_weight_ton = round(item.net_weight_kg / 1000, 3);
     }
     r._items.push(item);
   }
+
+  applyInvoices(r, parsed.invoices);
 
   // ใบที่มีสินค้า "รายการเดียว" — AI มักใส่น้ำหนัก/จำนวนไว้ที่หัวใบ ไม่ใส่ใน item
   //   → ใช้ค่าหัวใบเติมช่องที่ item ยังว่าง/0 (DCTK บังคับ gross_weight/qty > 0)
@@ -208,6 +231,65 @@ export function postProcess(rawText: string): DeclarationRecord {
     }
   }
   return r;
+}
+
+/**
+ * ใบขนเดียวที่รวม "หลายใบกำกับ" (ZECK: สูงสุด 3 ใบ เช่น 2611139 + 2611140 + PI2611003 → DCTK000036752)
+ *   DCTK แยกเก็บเป็นใบกำกับละแถว (เลขที่/วันที่ของใครของมัน) และรายการสินค้าสังกัดใบกำกับของตัวเอง
+ *   → เก็บรายชื่อใบกำกับไว้ที่ extra_fields.__invoices ให้ RPA กรอกหน้า 2–3 วนทีละใบ
+ *   หัวใบ invoice_number = ทุกเลขต่อกัน (ไว้แสดง/ค้นหา) · ใบกำกับเดียว = ไม่แตะอะไร
+ */
+function applyInvoices(r: DeclarationRecord, raw: unknown): void {
+  // ใบกำกับใบเดียว → ไม่ต้องมีเลขใบ/เครื่องหมายหีบห่อรายรายการ (ให้พฤติกรรมเหมือนเดิมทุกอย่าง)
+  //   ลูกค้าที่สั่งให้ AI ตอบช่องพวกนี้ทุกครั้ง (preset __extra_keys) จะได้ไม่กระทบใบเดี่ยว
+  const single = () => {
+    for (const it of r._items ?? []) {
+      const ex = { ...((it.extra_fields ?? {}) as Record<string, unknown>) };
+      delete ex.__invoice_no;
+      delete ex.shipping_mark;
+      it.extra_fields = ex;
+    }
+  };
+  // AI ไม่ได้ตอบรายชื่อใบกำกับมา แต่รายการสินค้าบอกใบกำกับต่างกัน ≥ 2 ใบ → สร้างรายชื่อจากรายการเอง
+  //   (live 13 ธ.ค.: AI บางรอบลืมช่อง invoices ทั้งที่ทุกรายการมี invoice_number ครบ)
+  //   วันที่ใช้วันที่หัวใบ · จำนวนหีบห่อปล่อยว่าง (ขั้นกระทบยอดใช้ผลรวมรายการของใบนั้นแทน)
+  if (!Array.isArray(raw) || raw.length < 2) {
+    const fromItems: unknown[] = [];
+    for (const it of r._items ?? []) {
+      const no = String(((it.extra_fields ?? {}) as Record<string, unknown>).__invoice_no ?? "").trim();
+      if (no && !fromItems.some((x) => (x as { invoice_number: string }).invoice_number.toUpperCase() === no.toUpperCase())) {
+        fromItems.push({ invoice_number: no, invoice_date: r.invoice_date, container_or_volume_qty: "" });
+      }
+    }
+    // จำนวนหีบห่อของแต่ละใบ = ผลรวมที่ AI อ่านได้ของรายการในใบนั้น (รวมของแถม — ใบที่มีแต่ของแถมก็มีหีบห่อ)
+    for (const x of fromItems as { invoice_number: string; container_or_volume_qty: string }[]) {
+      const sum = (r._items ?? []).reduce((a, it) => {
+        const ex = (it.extra_fields ?? {}) as Record<string, unknown>;
+        return String(ex.__invoice_no ?? "").toUpperCase() === x.invoice_number.toUpperCase() ? a + (Number(ex.__doc_packages) || 0) : a;
+      }, 0);
+      if (sum > 0) x.container_or_volume_qty = String(sum);
+    }
+    if (fromItems.length < 2) return single();
+    raw = fromItems;
+  }
+  const seen = new Set<string>();
+  const list: { no: string; date: string; packages: string }[] = [];
+  for (const x of raw as unknown[]) {
+    const o = (x ?? {}) as Record<string, unknown>;
+    const no = toStr(o.invoice_number).trim();
+    if (!no || seen.has(no.toUpperCase())) continue;
+    seen.add(no.toUpperCase());
+    list.push({ no, date: toStr(o.invoice_date).trim(), packages: digitsOnly(toStr(o.container_or_volume_qty)) });
+  }
+  if (list.length < 2) return single();
+  r.extra_fields = { ...((r.extra_fields ?? {}) as Record<string, unknown>), __invoices: list };
+  r.invoice_number = list.map((i) => i.no).join(", ");
+  if (!r.invoice_date && list[0].date) r.invoice_date = list[0].date;
+  // รายการที่ AI ไม่ได้บอกว่าอยู่ใบไหน → ถือว่าอยู่ใบแรก (RPA ก็จัดแบบเดียวกัน) แต่ต้องให้เห็นในหน้าตรวจ
+  for (const it of r._items ?? []) {
+    const ex = (it.extra_fields ?? {}) as Record<string, unknown>;
+    if (!String(ex.__invoice_no ?? "").trim()) it.extra_fields = { ...ex, __invoice_no: list[0].no };
+  }
 }
 
 function applyFallbacks(r: DeclarationRecord): void {

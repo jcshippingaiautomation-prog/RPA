@@ -213,12 +213,25 @@ export async function fillFromRegistry(
   const SKIP_TIMEOUT_MS = Number(process.env.RPA_EXTRA_FIELD_TIMEOUT_MS ?? 4000);
   const defaultTimeout = Number(process.env.RPA_DEFAULT_TIMEOUT_MS ?? 15000);
   let filled = 0;
+  // พิกัดศุลกากรถูกเปลี่ยนจากที่ DCTK เติมจากคลังสินค้าไหม (ใช้ตัดสินรหัสสถิติด้านล่าง)
+  let tariffChanged = false;
   for (const f of reg) {
     if (f.page !== pageNo || f.scope !== scope) continue;
     if (f.computed || f.column) continue;              // (1)(2)
     const val = vals[f.key];
     if (isEmptyVal(val)) continue;                     // (3)
     if (offField(r, f.key)) { log(`  ⏭ [ทะเบียนช่อง] ${f.label} — Master ตั้งไว้ว่าไม่กรอก`); continue; } // (4)
+    if (scope === "item" && f.key === "tariff_code") {
+      // DCTK เติมพิกัดจากคลังสินค้าไว้แล้ว — ตรงกัน (เทียบ 8 หลัก) = ไม่ต้องพิมพ์ทับ (พิมพ์ทับเคยทำรหัสสถิติหลุด)
+      const now = await readKendoValue(page, "TariffCode");
+      const d8 = (v: unknown) => String(v ?? "").replace(/\D/g, "").slice(-8);
+      if (d8(now) && d8(now) === d8(val)) {
+        log(`  ⚡ [ทะเบียนช่อง] พิกัดศุลกากร = ${d8(now)} ตรงกับที่ DCTK เติมจากคลังแล้ว — ไม่พิมพ์ทับ`);
+        continue;
+      }
+      tariffChanged = true;
+      if (d8(now)) log(`  ↪ [ทะเบียนช่อง] พิกัดศุลกากร: คลังสินค้าเติม ${d8(now)} → ใช้ ${d8(val)} ตามเอกสาร`);
+    }
     const sel = resolveSelector(f);
     if (!sel) { log(`  ⚠ [ทะเบียนช่อง] ${f.label} — ไม่มี selector ข้าม`); continue; }
 
@@ -295,7 +308,40 @@ export async function fillFromRegistry(
       page.setDefaultTimeout(defaultTimeout);          // คืน timeout เดิมให้ flow หลัก
     }
   }
+  // เปลี่ยนพิกัดแล้ว แต่ไม่มีรหัสสถิติระบุมา → รหัสเดิมที่ DCTK เติมไว้เป็นของพิกัดในคลัง ใช้กับพิกัดใหม่ไม่ได้
+  //   (ใบ ZECK 2611133: FIXED JOINT คลัง 73121099-000 → เปลี่ยนเป็น 73269099 แล้วรหัสสถิติค้าง 000
+  //    DCTK ตีกลับ "ค้นหาข้อมูลไม่พบ (รหัสสถิติสินค้า)" — ใบจริงใช้ 090)
+  //   ค่าที่จะใช้ฝากมาจากขั้นเตรียมข้อมูล (__stat_default ตามตารางพิกัด→รหัสสถิติ ไม่มีในตาราง = 000)
+  if (scope === "item" && tariffChanged && isEmptyVal(vals.statistical_code) && !isEmptyVal(vals.__stat_default)) {
+    const statDef = reg.find((f) => f.key === "statistical_code" && f.page === pageNo && f.scope === "item");
+    const sel = statDef ? resolveSelector(statDef) : null;
+    const want = String(vals.__stat_default).trim();
+    if (sel) {
+      page.setDefaultTimeout(SKIP_TIMEOUT_MS);
+      try {
+        await comboPick(page, sel, want);
+        log(`  ✓ [ทะเบียนช่อง] รหัสสถิติสินค้า = ${want} (เปลี่ยนพิกัดจากที่คลังเติม → ใช้รหัสสถิติของพิกัดใหม่)`);
+      } catch (e) {
+        log(`  ⚠ ใส่รหัสสถิติ ${want} ไม่ได้ — ${e instanceof Error ? e.message.slice(0, 70) : String(e)}`);
+      } finally {
+        page.setDefaultTimeout(defaultTimeout);
+      }
+    }
+  }
   if (filled) log(`  📋 กรอกช่องเสริมหน้า ${pageNo} (${scope}) สำเร็จ ${filled} ช่อง`);
+}
+
+/** ค่าที่ DCTK ถืออยู่จริงของช่อง Kendo (value ของ widget · ไม่ใช่ Kendo = value ของ input) */
+async function readKendoValue(page: Page, id: string): Promise<string> {
+  return page.evaluate((i: string) => {
+    /* eslint-disable @typescript-eslint/no-explicit-any */
+    const el = (document.getElementById(i) ?? document.querySelector(`[name="${i}"]`)) as HTMLInputElement | null;
+    if (!el) return "";
+    const jq = (window as any).$;
+    const w = jq ? (jq(el).data("kendoComboBox") || jq(el).data("kendoDropDownList")) : null;
+    try { if (w) return String(w.value() ?? ""); } catch { /* */ }
+    return String(el.value ?? "");
+  }, id).catch(() => "");
 }
 
 /**
@@ -1271,6 +1317,84 @@ export async function fillPage2(page: Page, r: Record): Promise<Page> {
     }
   } catch { /* */ }
   return fillPage2Fill(page2, r);
+}
+
+/**
+ * แยกใบขนที่รวม "หลายใบกำกับ" เป็นชุดย่อยใบกำกับละชุด (extra_fields.__invoices จากขั้นอ่านเอกสาร)
+ *   DCTK เก็บใบกำกับละแถว และรายการสินค้าต้องเพิ่มจากในใบกำกับของตัวเอง:
+ *   หน้า 2 (เพิ่มใบกำกับ) → หน้า 3 (รายการของใบนั้น · รายการสุดท้าย = Save&Close ปิดแท็บ) → กลับหน้าหลัก เพิ่มใบถัดไป
+ *   ใบจริง ZECK DCTK000036752 = 2611139 (PULLER) · 2611140 (HYDRAULIC DRUM UNIT) · PI2611003 (ของแถม)
+ *   ยอดเงิน/ค่าขนส่งโรงงาน/น้ำหนักในหน้า 2 = ผลรวมของรายการในใบนั้น (รวมของแถมด้วย เหมือนใบกำกับเดียวที่ยื่นผ่านแล้ว)
+ *   ใบกำกับเดียว = คืน [r] เดิม ไม่แตะอะไร
+ */
+export function invoiceGroups(r: Record): Record[] {
+  const list = (r.__extra_fields__ as { [k: string]: unknown } | undefined)?.__invoices;
+  if (!Array.isArray(list) || list.length < 2) return [r];
+  const invs = list
+    .map((x) => x as { no?: unknown; date?: unknown })
+    .map((x) => ({ no: String(x.no ?? "").trim(), date: String(x.date ?? "").trim() }))
+    .filter((x) => x.no);
+  if (invs.length < 2) return [r];
+  const items: Record[] = Array.isArray(r.__items__) ? r.__items__ : [];
+  const up = (v: unknown) => String(v ?? "").trim().toUpperCase();
+  const groupOf = (it: Record) => {
+    const v = up((it.__extra_fields__ as { [k: string]: unknown } | undefined)?.__invoice_no);
+    return invs.find((i) => up(i.no) === v)?.no ?? invs[0].no;
+  };
+  const num = (v: unknown) => { const x = Number(String(v ?? "").replace(/,/g, "")); return Number.isFinite(x) ? x : 0; };
+  const round = (x: number, d: number) => Number(x.toFixed(d));
+  const out: Record[] = [];
+  for (const inv of invs) {
+    const its = items.filter((it) => groupOf(it) === inv.no);
+    if (!its.length) { log(`  ⚠ ใบกำกับ ${inv.no} ไม่มีรายการสินค้า — ข้าม (DCTK ไม่รับใบกำกับเปล่า)`); continue; }
+    const sum = (f: (it: Record) => unknown) => its.reduce((a, it) => a + num(f(it)), 0);
+    const fwd = round(sum((it) => (it.__extra_fields__ as { [k: string]: unknown } | undefined)?.forward_foreign), 2);
+    out.push({
+      ...r,
+      invoice_no: inv.no,
+      invoice_date: inv.date || r.invoice_date,
+      amount: String(round(sum((it) => it.amount), 2)),
+      net_weight_kg: String(round(sum((it) => it.net_weight_kg), 3)),
+      gross_weight_kg: String(round(sum((it) => it.gross_weight_kg), 3)),
+      __items__: its,
+      __extra_fields__: { ...(r.__extra_fields__ ?? {}), forward_foreign: fwd > 0 ? String(fwd) : "" },
+    });
+  }
+  return out.length ? out : [r];
+}
+
+/**
+ * กรอกหน้า 2 + หน้า 3 ของทุกใบกำกับ — ใบกำกับเดียว = fillPage2 → fillPage3 ตามเดิม
+ *   คืนแท็บของใบกำกับสุดท้าย (finalize ใช้ต่อ — แท็บปิดแล้วก็สลับกลับแท็บหลักเอง)
+ */
+export async function fillInvoicesAndItems(page: Page, r: Record): Promise<Page> {
+  const groups = invoiceGroups(r);
+  if (groups.length > 1) log(`Page 2–3: ใบขนรวม ${groups.length} ใบกำกับ — ${groups.map((g) => `${g.invoice_no} (${(g.__items__ as Record[]).length} รายการ)`).join(" · ")}`);
+  let last: Page = page;
+  for (let g = 0; g < groups.length; g++) {
+    const sub = groups[g];
+    if (groups.length > 1) {
+      log(`── ใบกำกับ ${g + 1}/${groups.length}: ${sub.invoice_no} ──`);
+      detailProgress(`ใบกำกับ ${g + 1}/${groups.length}`);
+    }
+    checkStop();
+    last = await fillPage2(page, sub);
+    if (sub.__declaration_no__ && !r.__declaration_no__) r.__declaration_no__ = sub.__declaration_no__;
+    checkStop();
+    await fillPage3(last, sub);
+    // โหมดทดสอบไม่บันทึก: แท็บใบกำกับยังเปิดค้าง เพิ่มใบถัดไปต่อไม่ได้ → หยุดที่ใบแรก
+    if (r.__dry_run__ && g < groups.length - 1) {
+      log(`  🧪 dry run: กรอกเฉพาะใบกำกับแรก (ใบถัดไปต้องบันทึกใบแรกก่อน)`);
+      break;
+    }
+    if (g < groups.length - 1) {
+      // รายการสุดท้ายของใบนี้ Save&Close แล้วแท็บปิด → กลับแท็บหลัก รอให้ตารางใบกำกับรีเฟรชก่อนเพิ่มใบถัดไป
+      await page.bringToFront().catch(() => { /* */ });
+      await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => { /* */ });
+      await sleep(1500);
+    }
+  }
+  return last;
 }
 
 /**

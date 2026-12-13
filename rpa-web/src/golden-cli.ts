@@ -20,6 +20,7 @@
 //        GOLDEN_ONLY=qcine-hk npm run golden
 // ============================================================
 import { readdir, readFile, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { prepareDeclarationRecord } from "./supabase.js";
 import { postProcess } from "./getemail/postprocess.js";
@@ -70,9 +71,16 @@ async function runOne(fx: Fixture): Promise<{ ok: boolean; diffs: string[] }> {
     const { extractFromAttachments } = await import("./getemail/pipeline.js");
     const atts = [];
     for (const p of fx.sources ?? []) {
-      const url = await getDownloadUrl(p, null);
-      if (!url) throw new Error(`ดึงไฟล์ไม่ได้: ${p}`);
-      const buf = Buffer.from(await (await fetch(url)).arrayBuffer());
+      // path ไฟล์ในเครื่อง (เทียบจากโฟลเดอร์โปรเจกต์) = อ่านตรง ไม่ต้องอัปโหลดเข้าคลังก่อน
+      //   ใช้กับเอกสารลูกค้าที่เก็บไว้ในเครื่องเท่านั้น (repo เป็น public — ห้าม commit ไฟล์เหล่านั้น)
+      const local = path.resolve(process.cwd(), "..", p);
+      let buf: Buffer;
+      if (existsSync(local)) buf = await readFile(local);
+      else {
+        const url = await getDownloadUrl(p, null);
+        if (!url) throw new Error(`ดึงไฟล์ไม่ได้: ${p}`);
+        buf = Buffer.from(await (await fetch(url)).arrayBuffer());
+      }
       atts.push({ filename: path.basename(p), mimeType: p.endsWith(".pdf") ? "application/pdf"
         : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", bytes: buf });
     }

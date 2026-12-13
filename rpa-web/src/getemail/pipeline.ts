@@ -3,7 +3,7 @@
 //  processInbox → ทุก message: allowlist → AI classify → lookup →
 //  extract → postProcess → insert declarations (+ items) → label dedup
 // ============================================================
-import { dateFactsBlock } from "./sheet-dates.js";
+import { dateFactsBlock, keepSheets } from "./sheet-dates.js";
 import { config } from "../config.js";
 import {
   supabaseEnabled,
@@ -58,24 +58,43 @@ export async function extractFromAttachments(
   log: Log = () => {},
   customerHint?: string,
 ): Promise<{ record: DeclarationRecord; customer: string; files: InlineFile[] }> {
-  const files = await prepareFilesForAI(attachments, log);
-  if (!files.length) throw new Error("ไม่มีไฟล์ที่ AI อ่านได้");
-
-  // อ่านวันที่จากไฟล์ Excel ด้วยโค้ดก่อน แล้วบอก AI ไปเลย
-  //   ลูกค้าเขียนวันที่หลายรูปแบบปนกัน (เลขลำดับวันของ Excel / วัน-เดือน / เดือน-วัน)
-  //   ปล่อยให้ AI เดา ได้ผลไม่คงที่ — ไฟล์เดิมอัปซ้ำได้คนละวัน
-  const dateFacts = dateFactsBlock(attachments.map((a) => ({ filename: a.filename, bytes: a.bytes })));
-  if (dateFacts) log("อ่านวันที่จากไฟล์ Excel ให้ AI แล้ว");
+  // ลูกค้าบางรายให้อ่านเฉพาะบางชีตในไฟล์ Excel (preset __xlsx_keep_sheets) — ตัดชีตอื่นทิ้งก่อนแปลงไฟล์
+  const trimSheets = (list: RawAttachment[], pattern: string): RawAttachment[] => list.map((a) => {
+    const kept = keepSheets(a.filename, a.bytes, pattern);
+    if (!kept) return a;
+    log(`ใช้เฉพาะชีตที่ตรง /${pattern}/ ใน ${a.filename}`);
+    return { ...a, bytes: kept };
+  });
+  const sheetPattern = async (kw: string) => kw
+    ? String(((await getExtractionRulesByKeyword(kw))?.presets as Record<string, unknown> | undefined)?.__xlsx_keep_sheets ?? "")
+    : "";
 
   // ลูกค้า: ใช้ที่ user เลือก (ถ้ามี) ไม่งั้นให้ AI classify
   let keyword = (customerHint || "").trim();
+  if (keyword) attachments = trimSheets(attachments, await sheetPattern(keyword));
+  let files = await prepareFilesForAI(attachments, log);
+  if (!files.length) throw new Error("ไม่มีไฟล์ที่ AI อ่านได้");
   if (keyword) {
     log(`ลูกค้า (เลือกเอง): ${keyword}`);
   } else {
     const classification = await classifyCustomer(files);
     keyword = classification?.search_keyword || "";
     if (keyword) log(`ระบุลูกค้า (AI): ${keyword}`);
+    const pat = await sheetPattern(keyword);
+    if (pat) {
+      const trimmed = trimSheets(attachments, pat);
+      if (trimmed.some((a, i) => a !== attachments[i])) {
+        attachments = trimmed;
+        files = await prepareFilesForAI(attachments, log);
+      }
+    }
   }
+
+  // อ่านวันที่จากไฟล์ Excel ด้วยโค้ดก่อน แล้วบอก AI ไปเลย
+  //   ลูกค้าเขียนวันที่หลายรูปแบบปนกัน (เลขลำดับวันของ Excel / วัน-เดือน / เดือน-วัน)
+  //   ปล่อยให้ AI เดา ได้ผลไม่คงที่ — ไฟล์เดิมอัปซ้ำได้คนละวัน
+  const dateFacts = dateFactsBlock(attachments.map((a) => ({ filename: a.filename, bytes: a.bytes })));
+  if (dateFacts) log("อ่านวันที่จากไฟล์ Excel ให้ AI แล้ว");
 
   // ดึง setting ของลูกค้า (จับคู่ keyword) → ให้ AI ถอดตามกฎลูกค้านั้น
   const cs = keyword ? await getExtractionRulesByKeyword(keyword) : null;
@@ -84,7 +103,8 @@ export async function extractFromAttachments(
     : (keyword ? { Customer_Name: keyword, Extraction_Rules: "" } : null);
 
   // รอบ 1: สกัดด้วยกฎ default ของลูกค้า
-  const raw = await extractDeclaration(files, rule, "", dateFacts);
+  const extraKeys = String((cs?.presets as Record<string, unknown> | undefined)?.__extra_keys ?? "");
+  const raw = await extractDeclaration(files, rule, "", dateFacts, extraKeys);
   // เก็บคำตอบดิบไว้ดูเวลาไล่บั๊ก (เปิดด้วย AI_DEBUG=1) — ช่วยแยกว่า "AI อ่านผิด" หรือ "เราแปลงผิด"
   if (process.env.AI_DEBUG) {
     const { writeFile } = await import("node:fs/promises");
@@ -99,7 +119,7 @@ export async function extractFromAttachments(
     const eff = selectCaseConfig(cs, record);
     if (eff.case_name && eff.extraction_rules && eff.extraction_rules !== (cs.extraction_rules ?? "")) {
       log(`เข้ากรณี "${eff.case_name}" → สกัดรอบ 2 ด้วยกฎของกรณีนี้`);
-      const raw2 = await extractDeclaration(files, { Customer_Name: cs.customer_name, Extraction_Rules: eff.extraction_rules }, "");
+      const raw2 = await extractDeclaration(files, { Customer_Name: cs.customer_name, Extraction_Rules: eff.extraction_rules }, "", dateFacts, extraKeys);
       const rec2 = postProcess(raw2);
       if (!rec2._has_error) record = rec2;
     } else if (eff.case_name) {

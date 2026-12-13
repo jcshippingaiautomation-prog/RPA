@@ -118,3 +118,32 @@ export function dateFactsBlock(atts: { filename: string; bytes: Buffer }[]): str
     "ใช้ค่าเหล่านี้ตรง ๆ: invoice_date = วันที่บนเอกสาร · etd = วันเรือออก",
   ].join("\n");
 }
+
+/**
+ * ตัดไฟล์ Excel ให้เหลือเฉพาะชีตที่ลูกค้ารายนี้ให้อ่าน (preset __xlsx_keep_sheets = regex ชื่อชีต)
+ *   ไฟล์ Excel ถูกแปลงเป็น PDF ทั้งเล่มก่อนส่งให้ AI — ชีตอื่นในไฟล์เดียวกันมีค่าที่หน้าตาคล้ายกันแต่คนละเรื่อง
+ *   (ZECK: ชีต GCL มีวันที่โหลดตู้ของชิปเมนต์อื่น 8/15/26 → AI เอาไปเป็นวันที่ใบกำกับ ·
+ *    ชีต WEIGHT มีคำอธิบาย "Hydraulic drive unit ZT14-C-14-00" → AI เอาไปเป็นชื่อสินค้าแทน EN NAME)
+ *   สูตรถูกตัดทิ้งเหลือแต่ค่า — สูตรที่อ้างชีตที่ถูกตัดออกจะกลายเป็น #REF ตอนแปลง PDF
+ *   ไม่มีชีตไหนตรงเลย = คืนไฟล์เดิม (ไม่ทำให้เอกสารหาย)
+ */
+export function keepSheets(filename: string, bytes: Buffer, pattern: string): Buffer | null {
+  if (!pattern.trim() || !/\.(xlsx?|xlsm)$/i.test(filename)) return null;
+  let re: RegExp;
+  try { re = new RegExp(pattern, "i"); } catch { return null; }
+  try {
+    const wb = XLSX.read(bytes, { type: "buffer", cellFormula: true, cellStyles: true });
+    const keep = wb.SheetNames.filter((n) => re.test(n));
+    if (!keep.length || keep.length === wb.SheetNames.length) return null;
+    for (const n of wb.SheetNames) if (!keep.includes(n)) delete wb.Sheets[n];
+    wb.SheetNames = keep;
+    for (const n of keep) {
+      const ws = wb.Sheets[n];
+      for (const [addr, cell] of Object.entries(ws)) {
+        if (addr.startsWith("!")) continue;
+        delete (cell as XLSX.CellObject).f;
+      }
+    }
+    return Buffer.from(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as ArrayBuffer);
+  } catch { return null; }
+}

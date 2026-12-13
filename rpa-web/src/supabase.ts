@@ -676,6 +676,26 @@ function reconcilePackageCount(
   };
   const sum0 = items.reduce((a, it) => a + n(it.container_or_volume_qty), 0);
   const headQty = n(record.container_or_volume_qty);
+  // ใบขนรวมหลายใบกำกับ → หีบห่อแยกตามใบกำกับ: ยอดของใบกำกับนั้นอยู่ที่รายการแรกของใบ รายการอื่น 0
+  //   (ใบจริง ZECK DCTK000036752: 2611139 = 2 · 2611140 = 1 · PI2611003 = 1 รวมหัวใบ 4)
+  //   รายการแรกของใบอาจเป็นของแถมก็ได้ (PI2611003 มีแต่ของแถม) — ใบจริงก็ใส่ 1 ไว้ที่รายการนั้น
+  const invList = invoiceList(record);
+  if (invList.length >= 2) {
+    let total = 0;
+    for (const inv of invList) {
+      const group = items.filter((it) => itemInvoiceNo(it, invList) === inv.no);
+      if (!group.length) continue;
+      const qty = n(inv.packages) || group.reduce((a, it) => a + n(it.container_or_volume_qty), 0);
+      group.forEach((it, i) => { it.container_or_volume_qty = i === 0 ? qty : 0; });
+      total += qty;
+    }
+    if (total > 0) {
+      if (headQty > 0 && headQty !== total) console.log(`[กระทบยอด] จำนวนหีบห่อ: หัวใบ ${headQty} ≠ ผลรวมรายใบกำกับ ${total} → ใช้ ${total}`);
+      record.container_or_volume_qty = total;
+      console.log(`[กระทบยอด] จำนวนหีบห่อแยกตามใบกำกับ: ${invList.map((i) => `${i.no}=${n(i.packages)}`).join(" · ")}`);
+      return;
+    }
+  }
   // ลูกค้าตั้งไว้ว่า "ยอดหีบห่อทั้งหมดอยู่ที่รายการแรก รายการอื่น 0" (preset __package_alloc=first)
   //   ZECK: สินค้าหลายรายการบรรจุรวมกัน (ลวดสลิงกับม้วนเหล็กอยู่ในลังเดียวกัน) เจ้าหน้าที่ใส่ยอดรวมไว้รายการแรก
   //   ยอดรวม = หัวใบ (ตามเอกสาร) ถ้าหัวใบว่างใช้ผลรวมรายการ
@@ -788,7 +808,24 @@ function pickMasterItem(
  */
 const TARIFF_STAT: { [tariff8: string]: string } = {
   "90328939": "090",   // เซ็นเซอร์ป้องกันประตูลิฟท์ — ใบจริง DCTK000035696 / 035738 ลง 090
+  // ZECK: ใบจริงทุกใบที่ใช้พิกัดนี้โดยไม่ได้มาจากคลังสินค้าของรายการนั้น ลง 090
+  //   (STEEL REEL / CROSS PLATES / FIXED JOINT ใน DCTK000036713 · DRUM STAND SPARE PARTS ใน 036752)
+  //   ⚠ 001 ของ STEEL DRUM 84 มาจากคลังสินค้าเอง — ไม่ใช้ตารางนี้ เพราะพิกัดไม่ได้ถูกเปลี่ยน
+  "73269099": "090",
+  "84254920": "090",
 };
+
+/** รายชื่อใบกำกับของใบขนที่รวมหลายใบ (extra_fields.__invoices) — ใบกำกับเดียว = [] */
+export function invoiceList(record: Record<string, unknown>): { no: string; date: string; packages: string }[] {
+  const raw = ((record.extra_fields ?? {}) as Record<string, unknown>).__invoices;
+  return Array.isArray(raw) ? raw.filter((x) => x && String((x as { no?: unknown }).no ?? "").trim()) as { no: string; date: string; packages: string }[] : [];
+}
+
+/** ใบกำกับที่รายการนี้สังกัด — ไม่ระบุ/ไม่ตรงรายชื่อ = ใบแรก (RPA จัดกลุ่มแบบเดียวกัน) */
+function itemInvoiceNo(it: Record<string, unknown>, list: { no: string }[]): string {
+  const v = String(((it.extra_fields ?? {}) as Record<string, unknown>).__invoice_no ?? "").trim().toUpperCase();
+  return list.find((i) => i.no.toUpperCase() === v)?.no ?? list[0]?.no ?? "";
+}
 
 /**
  * ปริมาณรวมหัวใบ = ผลรวมปริมาณของทุกรายการ (หน่วยเดียวกับในใบขน)
@@ -851,11 +888,102 @@ function applyProductMap(
   });
 }
 
+/**
+ * ยอดเงินหัวใบ = ผลรวมรายการ (preset __sum_items_to_header) — ราคา + ค่าขนส่งโรงงาน
+ *   ลูกค้าที่หัวใบคือผลรวมของทุกแถวเสมอ (ZECK: EXW ทุกแถวรวมของแถม) ให้โค้ดบวกเอง ไม่ให้ AI บวก
+ *   (live 13 ธ.ค. ชุด 3 ใบกำกับ: AI บวกได้ 114,611 ทั้งที่ 105,000 + 8,805 + 1,306 = 115,111)
+ */
+function sumItemsToHeader(record: Record<string, unknown> & { _items?: Record<string, unknown>[] }): void {
+  const items = record._items ?? [];
+  if (!items.length) return;
+  const n = (v: unknown) => { const x = Number(String(v ?? "").replace(/,/g, "")); return Number.isFinite(x) ? x : 0; };
+  const amt = Number(items.reduce((a, it) => a + n(it.amount), 0).toFixed(2));
+  const fwd = Number(items.reduce((a, it) => a + n(((it.extra_fields ?? {}) as Record<string, unknown>).forward_foreign), 0).toFixed(2));
+  if (amt > 0 && Math.abs(amt - n(record.total_goods_amount)) >= 0.005) {
+    console.log(`[กระทบยอด] ราคาหัวใบ ${n(record.total_goods_amount)} → ${amt} (ผลรวมรายการ · __sum_items_to_header)`);
+    record.total_goods_amount = amt;
+  }
+  const extra = (record.extra_fields ?? {}) as Record<string, unknown>;
+  if (fwd > 0 && Math.abs(fwd - n(extra.forward_foreign)) >= 0.005) {
+    console.log(`[กระทบยอด] ค่าขนส่งโรงงานหัวใบ ${n(extra.forward_foreign)} → ${fwd} (ผลรวมรายการ)`);
+    extra.forward_foreign = String(fwd);
+    record.extra_fields = extra;
+  }
+}
+
+/**
+ * เลือกพิกัดศุลกากรด้วยกฎตายตัว แทนการให้ AI ตัดสินเอง (preset __tariff_pick = "sheet6")
+ *   ZECK: เทียบ HS ในชีต (AI ตอบมาเป็น sheet_hs_code) กับพิกัดในคลังของรหัสสินค้าที่เลือก
+ *     6 หลักแรกตรง → พิกัดในคลัง (ชีตมักเป็นเลขย่อที่กรมฯ ไม่มี เช่น 84254900 → 84254920)
+ *     6 หลักแรกไม่ตรง → HS ในชีต (FIXED JOINT FOR ROPE คลัง 73121099 · ใบจริง 036713 ใช้ 73269099)
+ *     ไม่ได้เลือกจากคลัง → HS ในชีต (PULLER 84253900 ใน 036752)
+ *   AI ทำกฎนี้พลาดแม้เขียนไว้ในบรีฟพร้อมตัวอย่าง (live 13 ธ.ค.: FIXED JOINT ได้ 73121099)
+ *   พิกัดในคลังอ่านจากหัวข้อ [คลังสินค้า ...] ในบรีฟเอง ("ชื่อ=พิกัด 8 หลัก") — แก้คลังที่เดียว
+ *   ข้อยกเว้นรายสินค้า preset __tariff_map: บรรทัดละ "regex => พิกัด 8 หลัก" (DRUM STAND / อะไหล่ → 84254920)
+ */
+async function applyTariffPick(
+  record: Record<string, unknown> & { _items?: Record<string, unknown>[] },
+  customer: string,
+): Promise<void> {
+  const mode = (await customerPreset(customer, "__tariff_pick")).trim().toLowerCase();
+  const mapSpec = await customerPreset(customer, "__tariff_map");
+  if (mode !== "sheet6" && !mapSpec.trim()) return;
+  const catalog = new Map<string, string>();
+  if (mode === "sheet6") {
+    const brief = String((await getExtractionRulesByKeyword(customer).catch(() => null))?.extraction_rules ?? "");
+    const at = brief.lastIndexOf("[คลังสินค้า");          // หัวข้อคลังอยู่ท้ายบรีฟ (คำนี้โผล่ในกฎข้างบนด้วย)
+    if (at >= 0) {
+      for (const m of brief.slice(at).matchAll(/([A-Z0-9][^=·\n\[\]]*?)\s*=\s*(\d{8})\b/g)) catalog.set(m[1].trim().toUpperCase(), m[2]);
+    }
+  }
+  const rules: { re: RegExp; t: string }[] = [];
+  for (const line of mapSpec.split(/\n|;/)) {
+    const m = line.match(/^\s*(.+?)\s*=>\s*(\d{8})\s*$/);
+    if (!m) continue;
+    try { rules.push({ re: new RegExp(m[1], "im"), t: m[2] }); } catch { console.warn(`[พิกัด] กฎ __tariff_map ใช้ไม่ได้: ${line}`); }
+  }
+  (record._items ?? []).forEach((it, i) => {
+    const ex = (it.extra_fields ?? {}) as Record<string, unknown>;
+    const before = String(it.tariff_code ?? ex.tariff_code ?? "").replace(/\D/g, "").slice(-8);
+    let t = before;
+    let why = "";
+    if (mode === "sheet6") {
+      let code = String(it.description_eng ?? "").trim().toUpperCase();
+      // ชื่อในคลังบางตัวยาวกว่ารหัสที่ใช้ค้น (STEEL DRUM 84 → 'STEEL DRUM 84", US PAINTED') → ยอมรับถ้าเป็นคำนำหน้า
+      const catKey = code ? (catalog.has(code) ? code : [...catalog.keys()].find((k) => k.startsWith(code))) : undefined;
+      // AI ตอบรหัสที่ไม่มีในคลังเลย (live 13 ธ.ค.: "PULLER") → DCTK ค้นไม่เจอแล้วหยุดที่หน้า 3 แน่นอน
+      //   ใบจริงของสินค้าที่ไม่มีในคลังเว้นรหัสว่าง → ทำแบบเดียวกัน แล้วใช้พิกัดตามชีต
+      if (code && catalog.size && !catKey) {
+        console.log(`[สินค้า] รายการ ${i + 1}: รหัส "${code}" ไม่มีในคลังสินค้า DCTK ของลูกค้า → เว้นว่าง (กรอกพิกัดเอง)`);
+        it.description_eng = "";
+        code = "";
+      }
+      const cat = catKey ? catalog.get(catKey) : undefined;
+      // AI ไม่ได้ตอบ sheet_hs_code มา (คำตอบรุ่นเก่า/บางรอบลืม) → ใช้พิกัดที่ AI อ่านมาเองแทนเลขในชีต
+      const doc = String(ex.__doc_hs ?? "").replace(/\D/g, "").slice(0, 8) || (before.length === 8 && !/^0+$/.test(before) ? before : "");
+      if (cat) {
+        if (doc.length === 8 && doc.slice(0, 6) !== cat.slice(0, 6)) { t = doc; why = `คลัง ${cat} ≠ ชีต 6 หลัก → ใช้ชีต`; }
+        else { t = cat; why = doc ? "ชีตตรงคลัง 6 หลัก → ใช้คลัง" : "ชีตไม่มี HS → ใช้คลัง"; }
+      } else if (!code && doc.length === 8) { t = doc; why = "ไม่ได้เลือกจากคลัง → ใช้ชีต"; }
+    }
+    const text = `${String(it.description_eng_field ?? "")}\n${String(it.description_eng ?? "")}`;
+    const hit = rules.find((r) => r.re.test(text));
+    if (hit) { t = hit.t; why = "ข้อยกเว้นรายสินค้า (__tariff_map)"; }
+    if (t && t !== before) {
+      it.tariff_code = t.padStart(12, "0");
+      if ("tariff_code" in ex) ex.tariff_code = it.tariff_code;
+      console.log(`[พิกัด] รายการ ${i + 1}: ${before || "-"} → ${t} (${why})`);
+    }
+  });
+}
+
 function normalizeItemText(
   record: Record<string, unknown> & { _items?: Record<string, unknown>[] },
   productCodeFrom = "",
   skipCatalog = false,
   plainText = false,
+  /** preset __eng_desc_prefix=off — ไม่เติมชื่อในคลังสินค้านำหน้าคำอธิบายอังกฤษ (ZECK: ใบจริงเขียนแค่ "BICYCLE FOR SINGLE CONDUCTOR") */
+  noEngPrefix = false,
 ): void {
   for (const it of record._items ?? []) {
     const extra = (it.extra_fields ?? {}) as Record<string, unknown>;
@@ -906,14 +1034,17 @@ function normalizeItemText(
     //   เงียบ ๆ (DCTK บันทึกแถวอื่นได้แต่ทิ้งแถวนี้ → ผลรวมไม่ตรงหัวใบ)
     //   เท่าที่เห็นจากใบที่ยื่นจริง ค่าปกติคือ "000" มีเฉพาะบางพิกัดที่ต่างออกไป
     //   ถ้าเดาผิด DCTK จะตีกลับให้เห็นทันที ไม่ใช่ความผิดพลาดแบบเงียบ
-    if (skipCatalog) {
-      it.description_eng = "";                            // ไม่ต้องไปค้นในคลังสินค้าของ DCTK
-      if (!String(extra.statistical_code ?? "").trim()) {
-        // ค่าจาก AI อาจยังอยู่ระดับบนของ item (ย้ายลง extra_fields ตอนบันทึก) — อ่านทั้งสองที่
-        const t = String(extra.tariff_code ?? it.tariff_code ?? "").replace(/\D/g, "").slice(-8);
-        extra.statistical_code = TARIFF_STAT[t] ?? "000";
-      }
+    // ค่าจาก AI อาจยังอยู่ระดับบนของ item (ย้ายลง extra_fields ตอนบันทึก) — อ่านทั้งสองที่
+    const tariff8 = String(extra.tariff_code ?? it.tariff_code ?? "").replace(/\D/g, "").slice(-8);
+    if (skipCatalog) it.description_eng = "";             // ไม่ต้องไปค้นในคลังสินค้าของ DCTK
+    // รายการที่ไม่ได้เลือกจากคลัง (ตั้งใจเว้นว่าง เช่น ZECK สินค้าที่ไม่มีในคลัง PULLER) ก็ไม่มีใครเติมรหัสสถิติเหมือนกัน
+    if ((skipCatalog || !String(it.description_eng ?? "").trim()) && tariff8 && !String(extra.statistical_code ?? "").trim()) {
+      extra.statistical_code = TARIFF_STAT[tariff8] ?? "000";
     }
+    // เลือกจากคลังแล้วแต่พิกัดของรายการนี้ต่างจากพิกัดในคลัง (ZECK FIXED JOINT FOR ROPE: คลัง 73121099 · ใบจริง 73269099)
+    //   DCTK เติมรหัสสถิติของพิกัดในคลังไว้ (000) พอเราเปลี่ยนพิกัด รหัสเดิมใช้ไม่ได้ → "ค้นหาข้อมูลไม่พบ (รหัสสถิติสินค้า)"
+    //   RPA รู้ตอนกรอกว่าพิกัดถูกเปลี่ยนจริงไหม → ฝากค่าที่จะใช้ไว้ ใช้เฉพาะตอนเปลี่ยนพิกัดและไม่มีรหัสสถิติระบุมา
+    if (tariff8) extra.__stat_default = TARIFF_STAT[tariff8] ?? "000"; else delete extra.__stat_default;
 
     if (!skipCatalog && productCodeFrom === "customs_product_code") {
       // ⚠ ค่าจาก AI ยังอยู่ระดับบนของ item ตอนนี้ — ย้ายลง extra_fields ทีหลังตอนบันทึก
@@ -945,7 +1076,7 @@ function normalizeItemText(
     //      บรรทัดเดียว ไม่มีชื่อจากคลังสินค้าซ้ำข้างหน้า และคำอธิบายไทยไม่มีรหัสนำหน้า
     const code = String(it.description_eng ?? "").trim();
     const desc = String(it.description_eng_field ?? "").trim();
-    if (!plainText && code && desc && !desc.toUpperCase().startsWith(code.toUpperCase())) {
+    if (!plainText && !noEngPrefix && code && desc && !desc.toUpperCase().startsWith(code.toUpperCase())) {
       it.description_eng_field = `${code}\n${desc}`;
     }
 
@@ -1478,7 +1609,18 @@ export async function prepareDeclarationRecord(
     // หน่วยที่เอกสารลูกค้ารายนี้เขียน แต่รหัสกรมฯ ตีความคนละอย่าง (preset __unit_map เช่น "PC=C62,REEL=RL")
     //   ZECK TSE: เอกสารเขียน PC = ชิ้น แต่รหัส PC ของกรมฯ = PARCEL → ตัวแปลงรหัสกลางไม่แตะเพราะเป็นรหัสที่มีอยู่จริง
     applyUnitMap(record, await customerPreset(String(record.customer_name ?? ""), "__unit_map"));
+    // ชื่อสินค้าภาษาอังกฤษจากชีตราคา (preset __eng_desc_from = sheet) — ทำก่อนแปลงรหัสสินค้า เพราะตารางรหัสจับคู่จากชื่อนี้
+    if ((await customerPreset(String(record.customer_name ?? ""), "__eng_desc_from")).trim().toLowerCase() === "sheet") {
+      (record._items ?? []).forEach((it, i) => {
+        const en = String(((it.extra_fields ?? {}) as Record<string, unknown>).__doc_en_name ?? "").trim();
+        if (en && en !== String(it.description_eng_field ?? "")) {
+          console.log(`[สินค้า] รายการ ${i + 1}: คำอธิบายอังกฤษ "${String(it.description_eng_field ?? "").slice(0, 40)}" → "${en}" (ชื่อตามชีตราคา)`);
+          it.description_eng_field = en;
+        }
+      });
+    }
     applyProductMap(record, await customerPreset(String(record.customer_name ?? ""), "__product_map"));
+    await applyTariffPick(record, String(record.customer_name ?? ""));
     const codeFixes = await normalizeToDctkCodes(record);
     for (const f of codeFixes) {
       console.log(`[code] ${f.scope === "item" ? `รายการ ${f.itemLine}: ` : ""}${f.label}: "${f.from}" → "${f.to}" (${f.listLabel})`);
@@ -1547,12 +1689,14 @@ export async function prepareDeclarationRecord(
       await customerPreset(String(record.customer_name ?? ""), "__package_alloc"));
     const warnings = [...ruleWarnings, ...reconcileWeights(record)];
     reconcileItemAmounts(record, await extraAmountAlloc(String(record.customer_name ?? "")));
+    if (/^(1|true|yes|on)$/i.test((await customerPreset(String(record.customer_name ?? ""), "__sum_items_to_header")).trim())) sumItemsToHeader(record);
     const fobFix = fixFobHeaderOnCifInvoice(record);
     if (fobFix) codeFixes.push(fobFix);
     normalizeItemText(record,
       await customerPreset(String(record.customer_name ?? ""), "__product_code_from"),
       /^(1|true|yes)$/i.test(await customerPreset(String(record.customer_name ?? ""), "__skip_product_catalog")),
-      (await customerPreset(String(record.customer_name ?? ""), "__item_text_mode")) === "plain");
+      (await customerPreset(String(record.customer_name ?? ""), "__item_text_mode")) === "plain",
+      /^(off|0|false|no)$/i.test((await customerPreset(String(record.customer_name ?? ""), "__eng_desc_prefix")).trim()));
     reconcileTotalQuantity(record);
 
 
@@ -2082,7 +2226,8 @@ export async function insertDeclaration(
     reconcileItemAmounts(rec, await extraAmountAlloc(customer));
     normalizeItemText(rec, await customerPreset(customer, "__product_code_from"),
       /^(1|true|yes)$/i.test(await customerPreset(customer, "__skip_product_catalog")),
-      (await customerPreset(customer, "__item_text_mode")) === "plain");
+      (await customerPreset(customer, "__item_text_mode")) === "plain",
+      /^(off|0|false|no)$/i.test((await customerPreset(customer, "__eng_desc_prefix")).trim()));
     reconcileTotalQuantity(rec);
 
     const payload: Record<string, unknown> = {};

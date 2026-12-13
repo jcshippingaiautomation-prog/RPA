@@ -20,7 +20,7 @@ import {
   isTruthy,
   SHEET_HEADER_MAP,
 } from "./data.js";
-import { login, goHome, openPortfolioAndAdd, fillPage1, fillPage2, fillPage2Open, fillPage2Fill, fillPage3, openDeclarationForEdit, saveDeclarationEdit } from "./pages.js";
+import { login, goHome, openPortfolioAndAdd, fillPage1, fillPage2, fillPage2Open, fillPage2Fill, fillPage3, fillInvoicesAndItems, invoiceGroups, openDeclarationForEdit, saveDeclarationEdit } from "./pages.js";
 import * as S from "./selectors.js";
 import { dumpPage, dumpGridColumns } from "./inspect.js";
 import { finalizeAndPrint, reprintDeclaration } from "./finalize.js";
@@ -935,6 +935,8 @@ async function runBrowser(
       try {
         const declNo = String(opts.editDeclarationNo ?? record.declaration_no ?? "");
         if (!declNo) throw new Error("ไม่มีเลขใบขน DCTK สำหรับค้นเพื่อแก้");
+        // ทางแก้ใบเดิมกรอกหน้า 2–3 ครั้งเดียว — ใบรวมหลายใบกำกับจะได้ใบกำกับเพิ่มซ้ำ ไม่ใช่แก้ของเดิม
+        if (invoiceGroups(record).length > 1) throw new Error("ใบขนรวมหลายใบกำกับ ยังแก้ใบเดิมผ่านระบบไม่ได้ — แก้ใน DCTK โดยตรง หรือลบใบร่างแล้วสร้างใหม่");
         log(`  ✏️ แก้ไขใบเลข ${declNo}`);
         stepProgress(2, totalSteps, `เปิดใบเดิม ${declNo}`);
         checkStop();
@@ -993,12 +995,11 @@ async function runBrowser(
       await openPortfolioAndAdd(page);
       await fillPage1(page, record);
       if (!opts.dryRun) record.__page1_saved__ = true;   // บันทึกหน้า 1 แล้ว = มีใบร่างใน DCTK
-      stepProgress(3, totalSteps, "กรอกหน้า 2 · ใบกำกับสินค้า");
+      stepProgress(3, totalSteps, "กรอกหน้า 2–3 · ใบกำกับ + รายการสินค้า");
       checkStop();
-      const page2 = await fillPage2(page, record);
-      stepProgress(4, totalSteps, "กรอกหน้า 3 · รายการสินค้า");
-      checkStop();
-      await fillPage3(page2, record);
+      // ใบกำกับเดียว = หน้า 2 → หน้า 3 ตามเดิม · ใบขนรวมหลายใบกำกับ (ZECK) = วนทีละใบ
+      const page2 = await fillInvoicesAndItems(page, record);
+      stepProgress(4, totalSteps, "บันทึกรายการสินค้าครบแล้ว");
       checkStop();   // จุดสุดท้ายที่หยุดได้ — หลังจากนี้คือยืนยันใบกับกรมฯ ห้ามหยุดกลางทาง
       // ประกาศไว้นอก block เพื่อให้ status logic ด้านล่างใช้ได้ (pdf=ไฟล์ใบขนจริง, declarationNo=เลขใบ)
       let pdf: string | null = null;

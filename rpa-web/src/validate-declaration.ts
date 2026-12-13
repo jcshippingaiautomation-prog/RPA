@@ -71,7 +71,11 @@ export function validateDeclaration(decl: Decl): ValidationResult {
   }
   items.forEach((it, idx) => {
     const line = Number(it.line_no ?? idx + 1);
-    if (isEmpty(it.description_eng)) {
+    // ไม่ได้เลือกรหัสสินค้าจากคลัง DCTK ได้ ถ้ามีพิกัด + รหัสสถิติครบ (RPA กรอกพิกัด/รหัสสถิติ/ยี่ห้อ/ประเภทพิกัดเอง)
+    //   ใบจริง ZECK DCTK000036752: PULLER ไม่มีในคลัง ทั้ง 3 รายการเว้นรหัสสินค้าว่าง
+    const ex = (it.extra_fields ?? {}) as Record<string, unknown>;
+    const manualTariff = !isEmpty(it.tariff_code ?? ex.tariff_code) && !isEmpty(it.statistical_code ?? ex.statistical_code);
+    if (isEmpty(it.description_eng) && !manualTariff) {
       add("error", "description_eng", `รายการที่ ${line}: ขาด 'รหัสสินค้า' (ต้องตรงกับ master DCTK)`, line);
     }
     if (num(it.amount) <= 0) {
@@ -92,8 +96,11 @@ export function validateDeclaration(decl: Decl): ValidationResult {
       add("error", "customs_unit_code", `รายการที่ ${line}: ขาด 'หน่วยปริมาณในใบขน' (customs_unit_code)`, line);
     }
     // ยอดหีบห่อทั้งหมดอยู่ที่รายการแรก (ตั้งใจ เช่น ZECK __package_alloc=first ตามใบที่ยื่นจริง) → รายการอื่นเป็น 0 ได้
+    //   ใบขนรวมหลายใบกำกับ: ยอดของแต่ละใบอยู่ที่รายการแรกของใบนั้น → ดูจากผลรวมรายการ = หัวใบ แทน
+    const sumPk = items.reduce((a, x) => a + num(x.container_or_volume_qty), 0);
     const firstHoldsAll = line > 1 && num(items[0]?.container_or_volume_qty) > 0
-      && Math.abs(num(items[0]?.container_or_volume_qty) - num(decl.container_or_volume_qty)) < 0.001;
+      && (Math.abs(num(items[0]?.container_or_volume_qty) - num(decl.container_or_volume_qty)) < 0.001
+        || (num(decl.container_or_volume_qty) > 0 && Math.abs(sumPk - num(decl.container_or_volume_qty)) < 0.001));
     if (!it.is_foc && num(it.container_or_volume_qty) <= 0 && !firstHoldsAll) {
       add("warn", "container_or_volume_qty", `รายการที่ ${line}: 'จำนวน/ปริมาณ' เป็น 0 — ตรวจสอบ (ถ้าไม่ใช่ของแถม FOC ควรมีจำนวน)`, line);
     }

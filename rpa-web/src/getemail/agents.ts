@@ -43,6 +43,7 @@ export async function extractDeclaration(
   preloadedRule: unknown,
   emailBody: string,
   dateFacts = "",
+  extraKeys = "",
 ): Promise<string> {
   let intro = "นี่คือเอกสารแนบจากอีเมล โปรดสกัดข้อมูลใบขนสินค้าตาม Schema";
   if (preloadedRule) {
@@ -56,6 +57,13 @@ export async function extractDeclaration(
 
   // วันที่ที่ระบบแปลงมาให้แล้ว — วางท้ายสุดเพื่อให้มีน้ำหนักกว่ากฎอื่น
   if (dateFacts) intro += "\n\n" + dateFacts;
+
+  // ช่องเพิ่มเฉพาะลูกค้า (preset __extra_keys) — วางท้ายสุด เพราะถ้าซ่อนในบรีฟยาว ๆ AI มักตอบแค่ schema กลาง
+  if (extraKeys.trim()) {
+    intro +=
+      "\n\n[⚠ ช่องเพิ่มที่ลูกค้ารายนี้บังคับ — ต้องมี key เหล่านี้ใน JSON ทุกครั้ง นอกเหนือจาก Schema กลาง ห้ามละ (หาไม่เจอให้ใส่ \"\")]\n" +
+      extraKeys.trim();
+  }
 
   const contents: GeminiContent[] = [
     { role: "user", parts: [{ text: intro }, ...fileParts(files)] as GeminiPart[] },
