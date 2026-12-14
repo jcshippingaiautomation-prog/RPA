@@ -3021,7 +3021,11 @@ function renderMasters() {
   body.querySelectorAll(".msUse").forEach((b) => (b.onclick = () => useMaster(b.dataset.id)));
   body.querySelectorAll(".msDup").forEach((b) => (b.onclick = () => {
     const t = MASTERS.find((x) => x.id === b.dataset.id);
-    openMaster({ ...t, id: undefined, name: `${t.name} (สำเนา)`, is_default: false });
+    // __copyOf = ภาพของผู้ซื้อเดิม ไว้เทียบตอนบันทึก (ไม่ได้ส่งไปเก็บ — payload สร้างทีละช่อง)
+    openMaster({ ...t, id: undefined, name: `${t.name} (สำเนา)`, is_default: false,
+      __copyOf: { name: String(t.label || "").trim() || t.name, header: { ...(t.header || {}) },
+                  consignee_names: [...(t.consignee_names || [])],
+                  items: (t.items || []).map((it) => ({ ...it })) } });
   }));
   body.querySelectorAll(".msDel").forEach((b) => (b.onclick = async () => {
     const t = MASTERS.find((x) => x.id === b.dataset.id);
@@ -3061,8 +3065,12 @@ function renderMasterForm() {
   //   เก็บไว้ 2 ที่: source.value (ตัวใหม่) และท้ายข้อความ description (ตัวเก่า)
   const srcInv = String(((t.source || {}).value) || "").trim()
     || (String(t.description || "").match(/"([^"]+)"/) || [])[1] || "";
-  const srcLine = srcInv
-    ? `<div class="ms-src">ถอดมาจากใบขนของใบกำกับ <b>${escapeHtml(srcInv)}</b> — ค่าที่ตั้งไว้ทั้งหมดมาจากใบนั้น</div>`
+  const srcLine = t.__copyOf
+    ? `<div class="ms-src ms-copy-warn">⚠ สำเนาจาก Master <b>${escapeHtml(t.__copyOf.name)}</b> — ถ้าจะใช้กับผู้ซื้อรายอื่น ต้องแก้ให้ครบทุกช่องของผู้ซื้อ:
+       ชื่อผู้ซื้อ + ที่อยู่ (หน้า 2) · ประเทศผู้ซื้อ/ปลายทาง (หน้า 1 และในรายการสินค้า) · "Consignee ที่ใช้ Master นี้" (ข้างล่าง)
+       <br><span class="muted">พิมพ์ชื่อผู้ซื้อใหม่แล้ว ช่อง Consignee จะเปลี่ยนตามให้เอง · ตอนบันทึกระบบจะเตือนถ้ายังมีช่องที่เป็นของผู้ซื้อเดิม</span></div>`
+    : srcInv
+    ?`<div class="ms-src">ถอดมาจากใบขนของใบกำกับ <b>${escapeHtml(srcInv)}</b> — ค่าที่ตั้งไว้ทั้งหมดมาจากใบนั้น</div>`
     : `<div class="ms-src muted">ไม่ได้บันทึกว่าถอดมาจากใบกำกับใด (สร้างเอง หรือทำสำเนามา)</div>`;
 
   // 📸 แคปหน้าจอ — ตั้งราย Master (ไม่ตั้ง = ใช้ค่าที่ตั้งไว้ของลูกค้า) · เก็บใน header.__capture = "1" / "0"
@@ -3086,7 +3094,7 @@ function renderMasterForm() {
       <div class="fld fld-full"><label>คำอธิบาย</label><input class="inp" id="msDesc" value="${escapeHtml(t.description || "")}" placeholder="ใช้เมื่อใด และต่างจาก Master อื่นอย่างไร" /></div>
     </div>
 
-    <details class="reg-scope">
+    <details class="reg-scope"${t.__copyOf ? " open" : ""}>
       <summary><b>Master นี้ใช้กับใคร</b> <span class="muted">${(t.consignee_names || []).length || (t.product_codes || []).length
         ? escapeHtml([...(t.consignee_names || []), ...(t.product_codes || [])].join(" · ").slice(0, 60))
         : "ทุก Consignee / ทุกสินค้าของลูกค้ารายนี้"}</span></summary>
@@ -3137,6 +3145,63 @@ function renderMasterForm() {
   setPage(msPage);
   bindRegToolbar($("msBody"));
   bindMasterItems();
+  bindCopyConsigneeSync();
+}
+
+// ── สำเนา Master: กันลืมแก้ช่องของผู้ซื้อเดิม ──────────────────────────
+//   เจอซ้ำ 3 ครั้ง (CFK 10 พ.ย. · LOK · MEK/SOYBEAN LECITHIN): สำเนา Master แล้วแก้แค่ชื่อ
+//   แต่ "Consignee ที่ใช้ Master นี้" / ที่อยู่ / ประเทศ ยังเป็นของผู้ซื้อเดิม → ใบยื่นไปเป็นประเทศผิด
+const BUYER_KEYS = {
+  consignee_name: "ชื่อผู้ซื้อ",
+  consignee_street_and_no: "ที่อยู่/อาคาร, ถนน",
+  consignee_district_name: "ตำบล/แขวง",
+  consignee_sub_province_name: "อำเภอ/เขต",
+  consignee_province_name: "จังหวัด",
+  consignee_post_code: "รหัสไปรษณีย์",
+  consignee_email_address: "อีเมลผู้ซื้อ",
+  pur_country_code: "ประเทศผู้ซื้อ",
+  pur_country_name: "ชื่อประเทศผู้ซื้อ",
+  dest_country_code: "ประเทศปลายทาง",
+  dest_country_name: "ชื่อประเทศปลายทาง",
+};
+const nmBuyer = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9ก-๙]/g, "");
+const sameList = (a, b) => a.map(nmBuyer).sort().join("|") === b.map(nmBuyer).sort().join("|");
+
+/** พิมพ์ชื่อผู้ซื้อใหม่ → ช่อง Consignee เปลี่ยนตาม (จนกว่าผู้ใช้จะแก้ช่อง Consignee เอง) */
+function bindCopyConsigneeSync() {
+  const src = msEditing && msEditing.__copyOf;
+  const nameEl = $("msBody").querySelector('.ms-edit[data-key="consignee_name"]');
+  const scopeEl = $("msConsignees");
+  if (!src || !nameEl || !scopeEl) return;
+  let userTouched = false;
+  scopeEl.addEventListener("input", () => { userTouched = true; });
+  nameEl.addEventListener("input", () => {
+    if (userTouched) return;
+    const v = nameEl.value.trim();
+    // ชื่อกลับเป็นของเดิม = คืนรายการเดิม
+    scopeEl.value = nmBuyer(v) === nmBuyer(src.header.consignee_name) ? src.consignee_names.join(", ") : v;
+  });
+}
+
+/** ช่องที่ยังเป็นค่าของผู้ซื้อเดิม ทั้งที่สำเนานี้เปลี่ยนผู้ซื้อแล้ว · ไม่ได้เปลี่ยนผู้ซื้อ (สำเนาไปทำสินค้าอื่น) = [] */
+function staleBuyerFields(src, header, scope, items) {
+  const nameChanged = nmBuyer(header.consignee_name) !== nmBuyer(src.header.consignee_name);
+  const scopeChanged = !sameList(scope, src.consignee_names);
+  if (!nameChanged && !scopeChanged) return [];
+  const stale = [];
+  for (const [k, label] of Object.entries(BUYER_KEYS)) {
+    const old = String(src.header[k] ?? "").trim();
+    // N/A / - = ค่าว่างแบบตั้งใจ ใช้ได้กับทุกผู้ซื้อ ไม่นับ
+    if (old && !/^(N\/?A|-+|X+)$/i.test(old) && nmBuyer(header[k]) === nmBuyer(old)) stale.push(`${label} (${old})`);
+  }
+  if (src.consignee_names.length && !scopeChanged) stale.push(`Consignee ที่ใช้ Master นี้ (${src.consignee_names.join(", ")})`);
+  // ประเทศผู้ซื้อในรายการสินค้า (หน้า 3) — แถวที่ยังเป็นค่าเดิม
+  const oldItemCty = new Set(src.items.map((it) => nmBuyer(it.pur_country_code)).filter(Boolean));
+  const rows = items.map((it, i) => (oldItemCty.has(nmBuyer(it.pur_country_code)) ? i + 1 : 0)).filter(Boolean);
+  if (rows.length && nmBuyer(header.pur_country_code) !== nmBuyer(src.header.pur_country_code)) {
+    stale.push(`ประเทศผู้ซื้อในรายการสินค้า แถว ${rows.join(", ")} (${src.items[rows[0] - 1]?.pur_country_code || ""})`);
+  }
+  return stale;
 }
 
 /** 1 หน้าในฟอร์ม Master = ช่อง + ตัวเลือกโหมด */
@@ -3287,6 +3352,18 @@ async function saveMaster() {
     header, items: msItems, field_modes,
     is_default: $("msDefault").checked,
   };
+  if (msEditing.__copyOf) {
+    const stale = staleBuyerFields(msEditing.__copyOf, header, payload.consignee_names, msItems);
+    if (stale.length) {
+      const ok = await confirmDialog(
+        `Master นี้สำเนามาจาก <b>${escapeHtml(msEditing.__copyOf.name)}</b> และเปลี่ยนผู้ซื้อแล้ว
+         แต่ช่องเหล่านี้ยังเป็นค่าของผู้ซื้อเดิม:<ul style="margin:8px 0 8px 18px;text-align:left">${
+           stale.map((s) => `<li style="list-style:none">• ${escapeHtml(s)}</li>`).join("")}</ul>
+         ถ้าไม่แก้ ใบขนที่ใช้ Master นี้จะได้ที่อยู่/ประเทศของผู้ซื้อเดิม`,
+        "ยังแก้ผู้ซื้อไม่ครบ", "บันทึกทั้งอย่างนี้", "alert-triangle", { tone: "warn" });
+      if (!ok) return;
+    }
+  }
   $("msSave").disabled = true;
   try {
     const res = await api("/api/templates", "POST", payload);
