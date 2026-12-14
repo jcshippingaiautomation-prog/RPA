@@ -1621,6 +1621,18 @@ export async function prepareDeclarationRecord(
     }
     applyProductMap(record, await customerPreset(String(record.customer_name ?? ""), "__product_map"));
     await applyTariffPick(record, String(record.customer_name ?? ""));
+    // หน่วยในใบกำกับ = หน่วยปริมาณในใบขนเสมอ (preset __inv_unit_same=1)
+    //   ZECK: ใบจริงที่ยื่นแล้วทุกรายการ InvQuantityUnit = QuantityUnit (MTR/RL/SET/C62)
+    //   แต่ schema กลางสอน AI ว่าหน่วยใบกำกับ "ปกติ TO" → ได้ TNE + ปริมาณเป็นตัน (2 ชิ้น → 4 ตัน)
+    if ((await customerPreset(String(record.customer_name ?? ""), "__inv_unit_same")).trim() === "1") {
+      (record._items ?? []).forEach((it, i) => {
+        const cu = String(it.customs_unit_code ?? "").trim();
+        if (cu && String(it.net_weight_unit_code ?? "").trim() !== cu) {
+          console.log(`[หน่วย] รายการ ${i + 1}: หน่วยในใบกำกับ ${String(it.net_weight_unit_code ?? "-")} → ${cu} (เท่าหน่วยในใบขน)`);
+          it.net_weight_unit_code = cu;
+        }
+      });
+    }
     const codeFixes = await normalizeToDctkCodes(record);
     for (const f of codeFixes) {
       console.log(`[code] ${f.scope === "item" ? `รายการ ${f.itemLine}: ` : ""}${f.label}: "${f.from}" → "${f.to}" (${f.listLabel})`);

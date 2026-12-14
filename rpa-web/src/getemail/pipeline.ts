@@ -3,7 +3,7 @@
 //  processInbox → ทุก message: allowlist → AI classify → lookup →
 //  extract → postProcess → insert declarations (+ items) → label dedup
 // ============================================================
-import { dateFactsBlock, keepSheets } from "./sheet-dates.js";
+import { dateFactsBlock, keepSheets, sheetItemRows, type SheetItemRow } from "./sheet-dates.js";
 import { config } from "../config.js";
 import {
   supabaseEnabled,
@@ -125,6 +125,13 @@ export async function extractFromAttachments(
     } else if (eff.case_name) {
       log(`เข้ากรณี "${eff.case_name}" (ใช้กฎสกัดเดิม; preset/allowed จะใช้ตอน RPA)`);
     }
+  }
+
+  // ลูกค้าที่ชีตราคามีรูปแบบตายตัว (preset __sheet_items=en_name) → ใช้ตัวเลข/ชื่อที่โค้ดอ่านจากชีตแทนค่าของ AI
+  if (String((cs?.presets as Record<string, unknown> | undefined)?.__sheet_items ?? "").trim().toLowerCase() === "en_name") {
+    const rows = attachments.flatMap((a) => sheetItemRows(a.filename, a.bytes));
+    const msg = applySheetRows(record, rows);
+    if (msg) log(msg);
   }
 
   // ถ้า user เลือกลูกค้ามา → ใช้ชื่อนั้นเป็นหลัก (กัน AI สกัดชื่อเพี้ยน)
@@ -252,4 +259,41 @@ export async function processInbox(subjectOverride: string | undefined, log: Log
   summary.finishedAt = new Date().toISOString();
   log(`summary: ${JSON.stringify(summary)}`);
   return summary;
+}
+
+/**
+ * เอาค่าที่อ่านจากชีตด้วยโค้ดทับค่าของ AI (ราคา EXW · ส่วนบวก · ชื่อ EN NAME · HS ในชีต)
+ *   จับคู่ตามลำดับแถว — ต้องจำนวนเท่ากันและทุกคู่ "น่าจะเป็นแถวเดียวกัน" (ชื่อคล้าย หรือราคาใกล้กัน)
+ *   ไม่งั้นไม่แตะเลย (AI อาจแยก/รวมแถวต่างจากชีต — ใช้ค่าของ AI ดีกว่าจับคู่ผิด)
+ *   คืนข้อความสำหรับ log · "" = ไม่มีอะไรทำ
+ */
+export function applySheetRows(record: DeclarationRecord, rows: SheetItemRow[]): string {
+  const items = record._items ?? [];
+  if (!rows.length || !items.length) return "";
+  if (rows.length !== items.length) return `ชีตราคามี ${rows.length} รายการ แต่ AI ได้ ${items.length} — ใช้ค่าของ AI`;
+  const norm = (s: unknown) => String(s ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const word1 = (s: unknown) => String(s ?? "").toUpperCase().trim().split(/\s+/)[0] ?? "";
+  for (let i = 0; i < rows.length; i++) {
+    const it = items[i];
+    const ex = (it.extra_fields ?? {}) as Record<string, unknown>;
+    const aiName = ex.__doc_en_name ?? it.description_eng_field ?? "";
+    const nameOk = norm(aiName) === norm(rows[i].name) || (word1(aiName) !== "" && word1(aiName) === word1(rows[i].name));
+    const amt = Number(it.amount) || 0;
+    const amtOk = Math.abs(amt - rows[i].exw) <= Math.max(1, rows[i].exw * 0.01);
+    if (!nameOk && !amtOk) return `ชีตราคาแถว ${i + 1} (${rows[i].name}) ไม่ตรงกับรายการของ AI (${String(aiName)}) — ใช้ค่าของ AI`;
+  }
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const changed: string[] = [];
+  rows.forEach((row, i) => {
+    const it = items[i];
+    const ex = { ...((it.extra_fields ?? {}) as Record<string, unknown>) };
+    if (r2(Number(it.amount) || 0) !== r2(row.exw)) changed.push(`แถว ${i + 1} ราคา ${it.amount} → ${r2(row.exw)}`);
+    it.amount = r2(row.exw);
+    if (row.fwd > 0) ex.forward_foreign = String(r2(row.fwd));
+    if (ex.__doc_en_name && ex.__doc_en_name !== row.name) changed.push(`แถว ${i + 1} ชื่อ ${String(ex.__doc_en_name)} → ${row.name}`);
+    ex.__doc_en_name = row.name;
+    if (row.hs) ex.__doc_hs = row.hs;
+    it.extra_fields = ex;
+  });
+  return `ใช้ราคา/ชื่อสินค้าจากชีตราคา ${rows.length} รายการ` + (changed.length ? ` (แก้: ${changed.join(" · ")})` : "");
 }

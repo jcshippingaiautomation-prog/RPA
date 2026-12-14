@@ -147,3 +147,56 @@ export function keepSheets(filename: string, bytes: Buffer, pattern: string): Bu
     return Buffer.from(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as ArrayBuffer);
   } catch { return null; }
 }
+
+/** หนึ่งรายการสินค้าที่อ่านจากชีตราคาด้วยโค้ด (ไม่ผ่าน AI) */
+export interface SheetItemRow { name: string; qty: number; uom: string; exw: number; fwd: number; hs: string }
+
+/**
+ * อ่านรายการสินค้าจากชีตราคาแบบ "EN NAME" (ZECK FOB CALCULATION) — preset __sheet_items=en_name
+ *   หัวตาราง: QTY · UoM · EXW (...) · 3%/0.03 · FOB  แล้วแต่ละรายการเป็นก้อน:
+ *     แถว "EN NAME" | ชื่อ | จำนวน | หน่วย | EXW | ส่วนบวก | FOB   ตามด้วยแถว "HS CODE" | 8 หลัก
+ *   ทำไมต้องอ่านเอง: AI ยกเลขทศนิยมจากช่องอื่นมาปน (live 14 ธ.ค.: ราคา EXW ของแถมได้ทศนิยมจากบรรทัด TOTAL FOB มาปน)
+ *   และอ่านชื่อเพี้ยน (HYDRAULIC DRUM UNIT → HYDRAULIC DRIVE UNIT)
+ *   หาหัวตารางไม่เจอ/ไม่มีแถว EN NAME = คืน [] (ผู้เรียกใช้ค่าของ AI ตามเดิม)
+ */
+export function sheetItemRows(filename: string, bytes: Buffer): SheetItemRow[] {
+  if (!/\.(xlsx?|xlsm)$/i.test(filename)) return [];
+  try {
+    const wb = XLSX.read(bytes, { type: "buffer" });
+    const out: SheetItemRow[] = [];
+    for (const n of wb.SheetNames) {
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[n], { header: 1, defval: "", raw: true });
+      const txt = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim();
+      const num = (v: unknown) => (typeof v === "number" ? v : Number(txt(v).replace(/,/g, "")));
+      let col: { qty: number; uom: number; exw: number; fwd: number } | null = null;
+      let cur: SheetItemRow | null = null;
+      for (const r of rows) {
+        const cells = r.map(txt);
+        const exw = cells.findIndex((c) => /^EXW\b/i.test(c));
+        if (exw >= 0) {
+          const fwd = cells.findIndex((c, i) => i > exw && /^(3\s*%|0\.03)/.test(c));
+          const qty = cells.findIndex((c) => /^QTY\b/i.test(c));
+          const uom = cells.findIndex((c) => /^UOM\b/i.test(c));
+          col = fwd > 0 && qty >= 0 ? { qty, uom, exw, fwd } : null;
+          continue;
+        }
+        if (!col) continue;
+        const lab = cells.findIndex((c) => /^EN NAME$/i.test(c));
+        if (lab >= 0) {
+          const name = cells.slice(lab + 1).find((c) => c && !/^[\d.,\s]+$/.test(c)) ?? "";
+          const e = num(r[col.exw]);
+          if (!name || !Number.isFinite(e)) { cur = null; continue; }
+          cur = { name: name.toUpperCase(), qty: num(r[col.qty]) || 0, uom: col.uom >= 0 ? cells[col.uom] : "", exw: e, fwd: num(r[col.fwd]) || 0, hs: "" };
+          out.push(cur);
+          continue;
+        }
+        const hsAt = cells.findIndex((c) => /^HS\s*CODE$/i.test(c));
+        if (hsAt >= 0 && cur && !cur.hs) {
+          const d = (cells.slice(hsAt + 1).find((c) => /\d{4}/.test(c)) ?? "").replace(/\D/g, "");
+          if (d.length >= 8) cur.hs = d.slice(0, 8);
+        }
+      }
+    }
+    return out;
+  } catch { return []; }
+}

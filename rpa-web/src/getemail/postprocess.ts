@@ -284,6 +284,14 @@ function applyInvoices(r: DeclarationRecord, raw: unknown): void {
   if (list.length < 2) return single();
   r.extra_fields = { ...((r.extra_fields ?? {}) as Record<string, unknown>), __invoices: list };
   r.invoice_number = list.map((i) => i.no).join(", ");
+  // เครื่องหมายหีบห่อหัวใบ = ของใบกำกับใบสุดท้าย (ตามใบจริงของ ZECK ที่ยื่นแบบหลายใบกำกับ)
+  const lastNo = list[list.length - 1].no.toUpperCase();
+  const lastMark = (r._items ?? [])
+    .map((it) => (it.extra_fields ?? {}) as Record<string, unknown>)
+    .filter((ex) => String(ex.__invoice_no ?? "").toUpperCase() === lastNo)
+    .map((ex) => String(ex.shipping_mark ?? "").trim())
+    .find(Boolean);
+  if (lastMark) r.shipping_mark = lastMark;
   if (!r.invoice_date && list[0].date) r.invoice_date = list[0].date;
   // รายการที่ AI ไม่ได้บอกว่าอยู่ใบไหน → ถือว่าอยู่ใบแรก (RPA ก็จัดแบบเดียวกัน) แต่ต้องให้เห็นในหน้าตรวจ
   for (const it of r._items ?? []) {
