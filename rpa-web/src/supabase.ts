@@ -1097,7 +1097,15 @@ function normalizeItemText(
       delete it.customs_product_code;
     } else if (partNo && thai) {
       // ตัดบรรทัด Part No เดิมที่ติดมากับ Master ออกก่อน (เป็นของชิปเมนต์เก่า)
-      const body = thai.split("\n").filter((l) => !/^[A-Z]{2,}-\d/i.test(l.trim())).join("\n").trim();
+      //   + บรรทัด "PART NO. <partNo>" ที่ AI เขียนมาเอง (ZECK ลวดสลิง: ได้ "SWR-12-16⏎PART NO. SWR-12-16⏎…" ซ้ำ)
+      const pn = partNo.toUpperCase();
+      const isPartLine = (l: string) => {
+        const t = l.trim();
+        if (/^[A-Z]{2,}-\d/i.test(t)) return true;
+        const m = t.match(/^PART\s*NO\.?\s*:?\s*(.+)$/i);
+        return !!m && m[1].trim().toUpperCase() === pn;
+      };
+      const body = thai.split("\n").filter((l) => !isPartLine(l)).join("\n").trim();
       it.product_description_thai = body ? `${partNo}\n${body}` : partNo;
     }
   }

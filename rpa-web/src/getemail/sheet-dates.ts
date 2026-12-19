@@ -149,7 +149,11 @@ export function keepSheets(filename: string, bytes: Buffer, pattern: string): Bu
 }
 
 /** หนึ่งรายการสินค้าที่อ่านจากชีตราคาด้วยโค้ด (ไม่ผ่าน AI) */
-export interface SheetItemRow { name: string; qty: number; uom: string; exw: number; fwd: number; hs: string }
+export interface SheetItemRow {
+  name: string; qty: number; uom: string; exw: number; fwd: number; hs: string;
+  /** แถวใต้ EN NAME: "PART NO. xxx" · "PRODUCT CODE | xxx" · "THAI NAME | xxx" (ไม่มี = "") */
+  partNo: string; productCode: string; thai: string;
+}
 
 /**
  * อ่านรายการสินค้าจากชีตราคาแบบ "EN NAME" (ZECK FOB CALCULATION) — preset __sheet_items=en_name
@@ -186,9 +190,19 @@ export function sheetItemRows(filename: string, bytes: Buffer): SheetItemRow[] {
           const name = cells.slice(lab + 1).find((c) => c && !/^[\d.,\s]+$/.test(c)) ?? "";
           const e = num(r[col.exw]);
           if (!name || !Number.isFinite(e)) { cur = null; continue; }
-          cur = { name: name.toUpperCase(), qty: num(r[col.qty]) || 0, uom: col.uom >= 0 ? cells[col.uom] : "", exw: e, fwd: num(r[col.fwd]) || 0, hs: "" };
+          cur = { name: name.toUpperCase(), qty: num(r[col.qty]) || 0, uom: col.uom >= 0 ? cells[col.uom] : "", exw: e, fwd: num(r[col.fwd]) || 0, hs: "", partNo: "", productCode: "", thai: "" };
           out.push(cur);
           continue;
+        }
+        if (cur) {
+          const nonEmpty = cells.filter(Boolean);
+          const pn = nonEmpty.length === 1 ? nonEmpty[0].match(/^PART\s*NO\.?\s*:?\s*(.+)$/i) : null;
+          if (pn && !cur.partNo) cur.partNo = pn[1].trim();
+          const after = (re: RegExp) => { const at = cells.findIndex((c) => re.test(c)); return at >= 0 ? (cells.slice(at + 1).find(Boolean) ?? "") : ""; };
+          const pc = after(/^PRODUCT\s*CODE$/i);
+          if (pc && !cur.productCode) cur.productCode = pc;
+          const th = after(/^THAI\s*NAME$/i);
+          if (th && !cur.thai) cur.thai = th;
         }
         const hsAt = cells.findIndex((c) => /^HS\s*CODE$/i.test(c));
         if (hsAt >= 0 && cur && !cur.hs) {

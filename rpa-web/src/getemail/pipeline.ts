@@ -293,6 +293,18 @@ export function applySheetRows(record: DeclarationRecord, rows: SheetItemRow[]):
     if (ex.__doc_en_name && ex.__doc_en_name !== row.name) changed.push(`แถว ${i + 1} ชื่อ ${String(ex.__doc_en_name)} → ${row.name}`);
     ex.__doc_en_name = row.name;
     if (row.hs) ex.__doc_hs = row.hs;
+    // คำอธิบายไทย + Part No จากชีต (AI สลับรูปแบบไปมา — live 19 ธ.ค. ได้ 3 แบบใน 3 รอบ)
+    //   ลวดสลิง (PRODUCT CODE = SWR-xx-xx / HDR-xx-xx): "SWR-12-16⏎ชื่อไทย" + ช่อง Part No = รหัสลวด (ใบจริง 36713)
+    //   อื่น ๆ: "PART NO. <ตามชีต>⏎ชื่อไทย" ไม่มีช่อง Part No (ใบจริง 36713 · 36752)
+    if (row.thai) {
+      const wire = /^(SWR|HDR)-/i.test(row.productCode);
+      const pn = row.partNo.replace(/\s*;\s*/g, "; ");
+      const thai = wire ? `${row.productCode}\n${row.thai}` : pn ? `PART NO. ${pn}\n${row.thai}` : row.thai;
+      if (String(it.product_description_thai ?? "") !== thai) changed.push(`แถว ${i + 1} คำอธิบายไทย → ${thai.replace(/\n/g, " / ")}`);
+      it.product_description_thai = thai;
+      it.customs_product_code = wire ? row.productCode : "";
+      delete ex.customs_product_code;
+    }
     it.extra_fields = ex;
   });
   return `ใช้ราคา/ชื่อสินค้าจากชีตราคา ${rows.length} รายการ` + (changed.length ? ` (แก้: ${changed.join(" · ")})` : "");

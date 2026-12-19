@@ -1589,6 +1589,24 @@ async function forceItemMoneyBeforeSave(page: Page, item: Record, cur = ""): Pro
 }
 
 /**
+ * เอาติ๊ก "ใช้สิทธิ์ชดเชยอากร" ออกก่อนบันทึกรายการ — เฉพาะลูกค้าที่ตั้ง preset __no_compensation=1
+ *   DCTK ติ๊กช่องนี้ให้เองตามคลังสินค้าบางตัว (ZECK: STEEL REEL · FIXED JOINT · HYDRAULIC DRUM DRIVE · DRUM STAND)
+ *   แต่ใบที่ทีมยื่นจริงไม่ขอสิทธิ์นี้เลย (36713 · 36752) → ปล่อยไว้ = ยื่นขอสิทธิ์โดยไม่ตั้งใจ
+ */
+async function clearCompensationIfPreset(page: Page, r: Record): Promise<void> {
+  if (String(r.__no_compensation ?? "").trim() !== "1") return;
+  const res = await page.evaluate(() => {
+    const el = document.querySelector("#chkUseCompensation") as HTMLInputElement | null;
+    if (!el) return "ไม่เจอช่อง";
+    if (!el.checked) return "ไม่ได้ติ๊กอยู่แล้ว";
+    el.click();
+    if (el.checked) { el.checked = false; el.dispatchEvent(new Event("change", { bubbles: true })); }
+    return el.checked ? "เอาออกไม่ได้" : "เอาติ๊กออกแล้ว";
+  }).catch((e) => `error: ${String(e).slice(0, 80)}`);
+  log(`  🚫 ใช้สิทธิ์ชดเชยอากร: ${res}`);
+}
+
+/**
  * กรอกฟิลด์รายการสินค้า 1 รายการ (ไม่กดปุ่ม Save/Add)
  * อ่านค่าจาก item (__items__) แต่ใช้ field-rule gating จาก r (ลูกค้าเดียวกัน)
  */
@@ -1958,6 +1976,7 @@ export async function fillPage3(page: Page, r: Record): Promise<void> {
         }, { want: curP3, doFreight: hasFreightP3, doIns: hasInsuranceP3 });
         log(`  🔑 force สกุลเงินก่อนเซฟ (freight=${hasFreightP3} insurance=${hasInsuranceP3}): ${JSON.stringify(forced)}`);
       }
+      await clearCompensationIfPreset(page, r);
       await forceItemMoneyBeforeSave(page, item, String(r.currency ?? "").trim().toUpperCase());
       await page.click(S.SEL_BTN_SAVE_CLOSE);
       // ⏱ รอจน tab ปิดจริง (= DCTK บันทึก Page 3 + ปิดหน้าสำเร็จ) แทน sleep(5000) ตายตัว
@@ -2042,6 +2061,7 @@ export async function fillPage3(page: Page, r: Record): Promise<void> {
         log(`  🔎 สภาพช่องพิกัดก่อนกดบันทึก (รายการ 1):`);
         await dumpTariffWidgets(page);
       }
+      await clearCompensationIfPreset(page, r);
       await forceItemMoneyBeforeSave(page, item, String(r.currency ?? "").trim().toUpperCase());
       await page.click(S.SEL_BTN_SAVE_AND_ADD);
       await sleep(2000);
